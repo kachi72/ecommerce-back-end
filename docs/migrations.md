@@ -19,7 +19,7 @@ just migration-downgrade base
 - `migration-heads` must report exactly one head.
 - `migration-current` displays the revision applied to the configured database.
 - `migrate` upgrades the configured database to the latest revision.
-- `migration` autogenerates a candidate revision from ORM metadata changes.
+- `migration` autogenerates a candidate revision and assigns the next filename prefix, such as `012_`. Alembic generates the internal revision ID and links it to the current head.
 - `migration-check` fails when ORM metadata differs from the migration chain.
 - `migration-integrity` requires one head, upgrades the active database, and checks for drift.
 - `migration-downgrade` defaults to `base`; pass a specific revision when a narrower rollback is required.

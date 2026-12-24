@@ -1,12 +1,25 @@
 """Explicit adjacency-list queries. Writers serialize structural checks in PostgreSQL."""
 
+from datetime import datetime
 from uuid import UUID
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import CTE
 
-from ekumidayomi.catalogue.model import Category
+from ekumidayomi.catalogue import schemas as product_schemas
+from ekumidayomi.catalogue.model import (
+    Category,
+    Product,
+    ProductCategory,
+    ProductSlugAlias,
+    ProductTag,
+    Tag,
+)
+from ekumidayomi.catalogue.types import ProductStatus
+from ekumidayomi.core.types import require_utc
 from ekumidayomi.db.uow import UnitOfWork
 
 CATEGORY_TREE_LOCK = 3_001_001
@@ -94,3 +107,120 @@ async def category_tree(uow: UnitOfWork, *, public_only: bool) -> tuple[Category
         .execution_options(populate_existing=True)
     )
     return tuple((await uow.session.scalars(stmt)).all())
+
+
+async def lock_product_slugs(uow: UnitOfWork) -> None:
+    """Serialize reservations across both canonical slugs and aliases."""
+    await uow.session.execute(sa.select(sa.func.pg_advisory_xact_lock(3_003_001)))
+
+
+async def find_product(uow: UnitOfWork, product_id: UUID, *, lock: bool = False) -> Product | None:
+    """Load fresh product state and optionally lock the row until commit."""
+    return await uow.session.get(Product, product_id, with_for_update=lock, populate_existing=True)
+
+
+def active_category_ids() -> CTE:
+    """Walk from active roots through active children, independent of navigation placement."""
+    active = sa.select(Category.id).where(Category.parent_id.is_(None), Category.is_active)
+    tree = active.cte("active_product_categories", recursive=True)
+    child = aliased(Category)
+    return tree.union_all(
+        sa.select(child.id).join(tree, child.parent_id == tree.c.id).where(child.is_active)
+    )
+
+
+def primary_is_active() -> ColumnElement[bool]:
+    """Correlate a product with a reachable active primary category."""
+    active = active_category_ids()
+    return (
+        sa.select(ProductCategory.product_id)
+        .join(active, active.c.id == ProductCategory.category_id)
+        .where(ProductCategory.product_id == Product.id, ProductCategory.is_primary)
+        .exists()
+    )
+
+
+def public_product_condition(at: datetime) -> ColumnElement[bool]:
+    """Build the shared SQL visibility predicate for storefront and collection queries."""
+    now = require_utc(at)
+    return sa.and_(
+        Product.status == ProductStatus.PUBLISHED.value,
+        Product.archived_at.is_(None),
+        sa.or_(Product.publish_starts_at.is_(None), Product.publish_starts_at <= now),
+        sa.or_(Product.publish_ends_at.is_(None), Product.publish_ends_at > now),
+        primary_is_active(),
+    )
+
+
+async def resolve_product_slug(
+    uow: UnitOfWork,
+    slug: str,
+    *,
+    public_at: datetime | None = None,
+) -> tuple[Product, bool] | None:
+    """Resolve an exact normalized slug and report whether it needs a canonical redirect."""
+    alias = sa.select(ProductSlugAlias.product_id).where(ProductSlugAlias.slug == slug)
+    stmt = sa.select(Product).where(sa.or_(Product.slug == slug, Product.id.in_(alias)))
+    if public_at is not None:
+        stmt = stmt.where(public_product_condition(public_at))
+    product = (await uow.session.scalars(stmt)).one_or_none()
+    return (product, product.slug != slug) if product is not None else None
+
+
+async def replace_categories(uow: UnitOfWork, product_id: UUID, ids: tuple[UUID, ...]) -> None:
+    """Replace category assignments under the caller's product and hierarchy locks."""
+    await uow.session.execute(
+        sa.delete(ProductCategory).where(ProductCategory.product_id == product_id)
+    )
+    uow.session.add_all(
+        [
+            ProductCategory(product_id=product_id, category_id=key, position=i, is_primary=i == 0)
+            for i, key in enumerate(ids)
+        ]
+    )
+
+
+async def replace_tags(uow: UnitOfWork, product_id: UUID, labels: tuple[str, ...]) -> None:
+    """Reuse each canonical tag and atomically replace this product's links."""
+    await uow.session.execute(sa.delete(ProductTag).where(ProductTag.product_id == product_id))
+    for label in sorted(labels, key=str.casefold):
+        name = label.casefold()
+        await uow.session.execute(
+            insert(Tag)
+            .values(name=name, label=label)
+            .on_conflict_do_nothing(index_elements=[Tag.name])
+        )
+        tag_id = (await uow.session.scalars(sa.select(Tag.id).where(Tag.name == name))).one()
+        uow.session.add(ProductTag(product_id=product_id, tag_id=tag_id))
+
+
+async def product_admin_view(uow: UnitOfWork, product: Product) -> product_schemas.ProductAdminView:
+    """Load ordered assignments and reusable tag labels without ORM relationships."""
+    ids = (
+        await uow.session.scalars(
+            sa.select(ProductCategory.category_id)
+            .where(ProductCategory.product_id == product.id)
+            .order_by(ProductCategory.position)
+        )
+    ).all()
+    labels = (
+        await uow.session.scalars(
+            sa.select(Tag.label)
+            .join(ProductTag, ProductTag.tag_id == Tag.id)
+            .where(ProductTag.product_id == product.id)
+            .order_by(Tag.name)
+        )
+    ).all()
+    values = {key: getattr(product, key) for key in product_schemas.ProductContent.model_fields}
+    return product_schemas.ProductAdminView(
+        **values,
+        id=product.id,
+        slug=product.slug,
+        status=ProductStatus(product.status),
+        version=product.version,
+        archived_at=product.archived_at,
+        publish_starts_at=product.publish_starts_at,
+        publish_ends_at=product.publish_ends_at,
+        categories=product_schemas.ProductCategories(primary=ids[0], secondary=tuple(ids[1:])),
+        tags=product_schemas.ProductTags(labels=tuple(labels)),
+    )

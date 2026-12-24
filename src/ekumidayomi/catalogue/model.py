@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from datetime import datetime
 from uuid import UUID
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Mapped, mapped_column
 
-from ekumidayomi.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from ekumidayomi.db.base import ArchivedAtMixin, Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 
 class Category(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -55,3 +56,101 @@ class Category(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         default=1,
         server_default="1",
     )
+
+
+class Product(UUIDPrimaryKeyMixin, TimestampMixin, ArchivedAtMixin, Base):
+    """A garment's durable merchandising identity and publication state."""
+
+    __tablename__ = "catalogue_products"
+    __table_args__ = (
+        sa.UniqueConstraint("slug"),
+        sa.CheckConstraint("version > 0", name="version_positive"),
+        sa.CheckConstraint("publish_starts_at < publish_ends_at", name="window_order"),
+        sa.CheckConstraint("country_of_manufacture ~ '^[A-Z]{2}$'", name="country_format"),
+        sa.CheckConstraint(
+            "(status = 'archived') = (archived_at IS NOT NULL)", name="archive_state"
+        ),
+        sa.Index(None, "status", "publish_starts_at", "publish_ends_at"),
+        sa.Index(None, "season", "audience"),
+    )
+
+    slug: Mapped[str] = mapped_column(sa.String(160))
+    name: Mapped[str] = mapped_column(sa.String(180))
+    short_description: Mapped[str] = mapped_column(sa.String(320))
+    description: Mapped[str] = mapped_column(sa.Text)
+    status: Mapped[str] = mapped_column(sa.String(20), default="draft", server_default="draft")
+    material: Mapped[str | None] = mapped_column(sa.String(500))
+    care_instructions: Mapped[str | None] = mapped_column(sa.String(1000))
+    fit_notes: Mapped[str | None] = mapped_column(sa.String(500))
+    size_guide_reference: Mapped[str | None] = mapped_column(sa.String(160))
+    model_measurements: Mapped[str | None] = mapped_column(sa.String(500))
+    model_wears: Mapped[str | None] = mapped_column(sa.String(80))
+    country_of_manufacture: Mapped[str | None] = mapped_column(sa.String(2))
+    season: Mapped[str | None] = mapped_column(sa.String(80))
+    audience: Mapped[str | None] = mapped_column(sa.String(80))
+    seo_title: Mapped[str | None] = mapped_column(sa.String(70))
+    seo_description: Mapped[str | None] = mapped_column(sa.String(170))
+    is_new: Mapped[bool] = mapped_column(sa.Boolean, default=False, server_default=sa.false())
+    is_limited: Mapped[bool] = mapped_column(sa.Boolean, default=False, server_default=sa.false())
+    is_exclusive: Mapped[bool] = mapped_column(sa.Boolean, default=False, server_default=sa.false())
+    publish_starts_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    publish_ends_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    version: Mapped[int] = mapped_column(sa.Integer, default=1, server_default="1")
+
+
+class ProductSlugAlias(UUIDPrimaryKeyMixin, Base):
+    """Reserve a former canonical slug for redirects to its product."""
+
+    __tablename__ = "catalogue_product_slug_aliases"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["product_id"], ["catalogue_products.id"], ondelete="RESTRICT"),
+        sa.UniqueConstraint("slug"),
+    )
+
+    product_id: Mapped[UUID] = mapped_column(sa.UUID)
+    slug: Mapped[str] = mapped_column(sa.String(160))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class ProductCategory(Base):
+    """Assign a product to an ordered category, marking one assignment primary."""
+
+    __tablename__ = "catalogue_product_categories"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["product_id"], ["catalogue_products.id"], ondelete="RESTRICT"),
+        sa.ForeignKeyConstraint(["category_id"], ["catalogue_categories.id"], ondelete="RESTRICT"),
+        sa.CheckConstraint("position >= 0", name="position_non_negative"),
+        sa.UniqueConstraint("product_id", "position"),
+        sa.Index(None, "product_id", unique=True, postgresql_where=sa.text("is_primary")),
+        sa.Index(None, "category_id", "product_id"),
+    )
+
+    product_id: Mapped[UUID] = mapped_column(sa.UUID, primary_key=True)
+    category_id: Mapped[UUID] = mapped_column(sa.UUID, primary_key=True)
+    position: Mapped[int] = mapped_column(sa.Integer)
+    is_primary: Mapped[bool] = mapped_column(sa.Boolean)
+
+
+class Tag(UUIDPrimaryKeyMixin, Base):
+    """Keep one display label for a normalized tag name."""
+
+    __tablename__ = "catalogue_tags"
+    __table_args__ = (sa.UniqueConstraint("name"),)
+
+    name: Mapped[str] = mapped_column(sa.String(64))
+    label: Mapped[str] = mapped_column(sa.String(64))
+
+
+class ProductTag(Base):
+    """Associate a product with a reusable tag."""
+
+    __tablename__ = "catalogue_product_tags"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["product_id"], ["catalogue_products.id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(["tag_id"], ["catalogue_tags.id"], ondelete="RESTRICT"),
+    )
+
+    product_id: Mapped[UUID] = mapped_column(sa.UUID, primary_key=True)
+    tag_id: Mapped[UUID] = mapped_column(sa.UUID, primary_key=True)

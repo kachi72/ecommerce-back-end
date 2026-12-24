@@ -17,6 +17,7 @@ from ekumidayomi.users.model import User
 
 PROJECT_ROOT = Path(__file__).resolve().parents[5]
 ALEMBIC_CONFIG = PROJECT_ROOT / "alembic.ini"
+EXPECTED_HEAD = "f78445e50354"
 
 
 def get_script_directory() -> ScriptDirectory:
@@ -28,7 +29,7 @@ def test_migration_chain_has_exactly_one_platform_head() -> None:
     """Verify the migration history has the expected baseline and a single head."""
     script = get_script_directory()
 
-    assert script.get_heads() == ["60237eda9373"]
+    assert script.get_heads() == [EXPECTED_HEAD]
     assert script.get_base() == "0001_sprint0_baseline"
 
 
@@ -44,6 +45,7 @@ def test_platform_schema_revisions_form_one_linear_chain() -> None:
     customer_addresses = get_script_directory().get_revision("caf9c5f2d5ab")
     external_identities = get_script_directory().get_revision("6f324ef7deca")
     categories = get_script_directory().get_revision("60237eda9373")
+    products = get_script_directory().get_revision(EXPECTED_HEAD)
 
     assert baseline is not None
     assert baseline.down_revision is None
@@ -65,13 +67,22 @@ def test_platform_schema_revisions_form_one_linear_chain() -> None:
     assert external_identities.down_revision == "caf9c5f2d5ab"
     assert categories is not None
     assert categories.down_revision == external_identities.revision
+    assert products is not None
+    assert products.down_revision == categories.revision
+
+
+def test_migration_filenames_follow_revision_order() -> None:
+    """Keep filename prefixes sequential from the baseline to the current head."""
+    revisions = list(get_script_directory().walk_revisions(head="head"))
+    for number, revision in enumerate(reversed(revisions), start=1):
+        assert Path(revision.path).name.startswith(f"{number:03d}_")
 
 
 def test_platform_models_are_registered_for_autogeneration() -> None:
     """Check the expected head and the complete set of tables in the shared metadata."""
     script = get_script_directory()
 
-    assert script.get_current_head() == "60237eda9373"
+    assert script.get_current_head() == EXPECTED_HEAD
     assert Job.__tablename__ == "jobs"
     assert OutboxMessage.__tablename__ == "outbox_messages"
     assert AuditRecord.__tablename__ == "audit_records"
@@ -87,6 +98,11 @@ def test_platform_models_are_registered_for_autogeneration() -> None:
         "audit_records",
         "auth_sessions",
         "catalogue_categories",
+        "catalogue_product_categories",
+        "catalogue_product_slug_aliases",
+        "catalogue_product_tags",
+        "catalogue_products",
+        "catalogue_tags",
         "email_challenges",
         "external_identities",
         "jobs",

@@ -4,15 +4,15 @@ import re
 import unicodedata
 
 
-def normalize_slug(value: str) -> str:
-    """Fold case and accents into a hyphenated ASCII slug of 1 to 120 characters."""
+def normalize_slug(value: str, *, maximum: int = 120) -> str:
+    """Fold a display slug into a bounded ASCII URL component."""
     folded = unicodedata.normalize("NFKC", value).casefold()
     letters = "".join(
         char for char in unicodedata.normalize("NFKD", folded) if not unicodedata.combining(char)
     )
     slug = re.sub(r"[^a-z0-9]+", "-", letters).strip("-")
-    if not 1 <= len(slug) <= 120:
-        raise ValueError("slug must contain 1 to 120 normalized characters")
+    if not 1 <= len(slug) <= maximum:
+        raise ValueError(f"slug must contain 1 to {maximum} normalized characters")
     return slug
 
 

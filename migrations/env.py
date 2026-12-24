@@ -10,7 +10,14 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from ekumidayomi.audit.model import AuditRecord
 from ekumidayomi.auth.challenge_model import EmailChallenge, PasswordCredential
 from ekumidayomi.auth.model import AuthSession, ExternalIdentity
-from ekumidayomi.catalogue.model import Category
+from ekumidayomi.catalogue.model import (
+    Category,
+    Product,
+    ProductCategory,
+    ProductSlugAlias,
+    ProductTag,
+    Tag,
+)
 from ekumidayomi.core.settings import get_settings
 from ekumidayomi.db.base import Base
 from ekumidayomi.jobs.models import Job
@@ -20,6 +27,11 @@ from ekumidayomi.users.model import User
 
 _REGISTERED_MODELS = (
     Category,
+    Product,
+    ProductCategory,
+    ProductSlugAlias,
+    ProductTag,
+    Tag,
     AuditRecord,
     Job,
     OutboxMessage,
