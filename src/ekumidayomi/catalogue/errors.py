@@ -43,3 +43,94 @@ class CategoryHasChildrenError(ConflictError):
 
     code = "catalogue_category_has_children"
     message = "Category still has children."
+
+
+class ProductNotFoundError(NotFoundError):
+    """Product was not found."""
+
+    code = "catalogue_product_not_found"
+    message = "Product was not found."
+
+
+class ProductSlugConflictError(ConflictError):
+    """Product slug is already reserved."""
+
+    code = "catalogue_product_slug_conflict"
+    message = "Product slug is already reserved."
+
+
+class ProductWindowError(ValidationError):
+    """Publication end must follow its start."""
+
+    code = "catalogue_product_window"
+    message = "Publication end must follow its start."
+
+
+class ProductTransitionError(ConflictError):
+    """This publication transition is unavailable."""
+
+    code = "catalogue_product_transition"
+    message = "This publication transition is unavailable."
+
+
+class ProductVersionConflictError(ConflictError):
+    """Product has changed. Reload before editing."""
+
+    code = "catalogue_product_version_conflict"
+    message = "Product has changed. Reload before editing."
+
+
+class ProductCategoryInactiveError(ValidationError):
+    """The selected category or an ancestor is inactive."""
+
+    code = "catalogue_product_category_inactive"
+    message = "The selected category or an ancestor is inactive."
+
+
+class ProductPrimaryCategoryRequiredError(ValidationError):
+    """A primary category is required."""
+
+    code = "catalogue_product_primary_category_required"
+    message = "A primary category is required."
+
+
+class ProductDuplicateCategoryError(ValidationError):
+    """Each category may be assigned only once."""
+
+    code = "catalogue_product_duplicate_category"
+    message = "Each category may be assigned only once."
+
+
+class ProductCountryError(ValidationError):
+    """Use an assigned uppercase two-letter country code."""
+
+    code = "catalogue_product_country"
+    message = "Use an assigned uppercase two-letter country code."
+
+
+class ProductArchivedError(ConflictError):
+    """Archived products cannot be edited."""
+
+    code = "catalogue_product_archived"
+    message = "Archived products cannot be edited."
+
+
+class ProductNotReadyError(ValidationError):
+    """Expose only known publication requirements in the public error details."""
+
+    code = "catalogue_product_not_ready"
+    message = "Product is not ready for publication."
+
+    def __init__(self, missing: tuple[str, ...]) -> None:
+        """Return unique, sorted requirement identifiers."""
+        allowed = {
+            "name",
+            "short_description",
+            "description",
+            "primary_category",
+            "variant",
+            "image",
+        }
+        if not missing or not set(missing) <= allowed:
+            raise ValueError("invalid publication requirements")
+        super().__init__(details={"missing": tuple(sorted(set(missing)))})

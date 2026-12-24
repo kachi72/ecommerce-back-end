@@ -4,13 +4,26 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Annotated, Self
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 
+from ekumidayomi.catalogue import errors as product_errors
 from ekumidayomi.catalogue.model import Category
 from ekumidayomi.catalogue.normalization import normalize_label, normalize_slug
+from ekumidayomi.catalogue.types import ProductStatus
+from ekumidayomi.core.types import require_utc
 
 MAX_CATEGORY_DEPTH = 5
 type Position = Annotated[int, Field(strict=True, ge=0, le=2147483647)]
@@ -118,3 +131,183 @@ def category_views(rows: Sequence[Category]) -> tuple[CategoryView, ...]:
         )
 
     return tuple(build(root) for root in siblings[None])
+
+
+# Assigned ISO 3166-1 alpha-2 codes. Reserved and user-assigned codes are excluded.
+_COUNTRIES = frozenset(
+    """
+AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS
+BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE
+EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM
+HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC
+LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA
+NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW
+SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO
+TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW
+""".split()
+)
+
+
+def _country(value: str) -> str:
+    """Accept only assigned uppercase country identifiers."""
+    if value not in _COUNTRIES:
+        raise product_errors.ProductCountryError()
+    return value
+
+
+def _copy(value: str) -> str:
+    """Preserve paragraph breaks while rejecting empty or oversized product copy."""
+    value = value.strip()
+    if not value or len(value) > 20000 or "\x00" in value:
+        raise ValueError("invalid product description")
+    return value
+
+
+type Country = Annotated[str, AfterValidator(_country)]
+type ProductSlug = Annotated[str, AfterValidator(lambda v: normalize_slug(v, maximum=160))]
+type ProductCopy = Annotated[str, AfterValidator(_copy)]
+type Text64 = Annotated[str, AfterValidator(lambda v: normalize_label(v, maximum=64))]
+type Text70 = Annotated[str, AfterValidator(lambda v: normalize_label(v, maximum=70))]
+type Text80 = Annotated[str, AfterValidator(lambda v: normalize_label(v, maximum=80))]
+type Text160 = Annotated[str, AfterValidator(lambda v: normalize_label(v, maximum=160))]
+type Text170 = Annotated[str, AfterValidator(lambda v: normalize_label(v, maximum=170))]
+type Text180 = Annotated[str, AfterValidator(lambda v: normalize_label(v, maximum=180))]
+type Text320 = Annotated[str, AfterValidator(lambda v: normalize_label(v, maximum=320))]
+type Text500 = Annotated[str, AfterValidator(lambda v: normalize_label(v, maximum=500))]
+type Text1000 = Annotated[str, AfterValidator(lambda v: normalize_label(v, maximum=1000))]
+type Instant = Annotated[AwareDatetime, AfterValidator(require_utc)]
+
+
+class ProductCategories(Command):
+    """Primary category followed by the ordered secondary assignments."""
+
+    primary: UUID | None = None
+    secondary: tuple[UUID, ...] = ()
+
+    @model_validator(mode="after")
+    def check_categories(self) -> Self:
+        """Require one primary and distinct category IDs."""
+        if self.primary is None:
+            raise product_errors.ProductPrimaryCategoryRequiredError()
+        if self.primary in self.secondary or len(set(self.secondary)) != len(self.secondary):
+            raise product_errors.ProductDuplicateCategoryError()
+        return self
+
+    def ordered(self) -> tuple[UUID, ...]:
+        """Put the required primary category at position zero."""
+        if self.primary is None:
+            raise product_errors.ProductPrimaryCategoryRequiredError()
+        return (self.primary, *self.secondary)
+
+
+class ProductTags(Command):
+    """At most 20 distinct normalized labels."""
+
+    labels: tuple[Text64, ...] = Field(default=(), max_length=20)
+
+    @field_validator("labels")
+    @classmethod
+    def unique_labels(cls, labels: tuple[str, ...]) -> tuple[str, ...]:
+        """Validate case-folded storage keys and reject duplicate labels."""
+        names = {label.casefold() for label in labels}
+        if len(names) != len(labels) or any(len(name) > 64 for name in names):
+            raise ValueError("invalid or duplicate tag")
+        return labels
+
+
+class ProductContent(Command):
+    """Validated merchandising copy, SEO fields and editorial flags."""
+
+    name: Text180
+    short_description: Text320
+    description: ProductCopy
+    material: Text500 | None = None
+    care_instructions: Text1000 | None = None
+    fit_notes: Text500 | None = None
+    size_guide_reference: Text160 | None = None
+    model_measurements: Text500 | None = None
+    model_wears: Text80 | None = None
+    country_of_manufacture: Country | None = None
+    season: Text80 | None = None
+    audience: Text80 | None = None
+    seo_title: Text70 | None = None
+    seo_description: Text170 | None = None
+    is_new: StrictBool = False
+    is_limited: StrictBool = False
+    is_exclusive: StrictBool = False
+
+
+class ProductCreate(ProductContent):
+    """Create a draft with category assignments and optional tags."""
+
+    slug: ProductSlug
+    categories: ProductCategories
+    tags: ProductTags = Field(default_factory=ProductTags)
+
+
+class ProductEdit(Command):
+    """Patch supplied content fields at the observed product version."""
+
+    expected_version: Version
+    name: Text180 | None = None
+    short_description: Text320 | None = None
+    description: ProductCopy | None = None
+    material: Text500 | None = None
+    care_instructions: Text1000 | None = None
+    fit_notes: Text500 | None = None
+    size_guide_reference: Text160 | None = None
+    model_measurements: Text500 | None = None
+    model_wears: Text80 | None = None
+    country_of_manufacture: Country | None = None
+    season: Text80 | None = None
+    audience: Text80 | None = None
+    seo_title: Text70 | None = None
+    seo_description: Text170 | None = None
+    is_new: StrictBool | None = None
+    is_limited: StrictBool | None = None
+    is_exclusive: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def check_edits(self) -> Self:
+        """Require an edit and preserve non-nullable content fields."""
+        edits = self.model_fields_set - {"expected_version"}
+        required = {
+            "name",
+            "short_description",
+            "description",
+            "is_new",
+            "is_limited",
+            "is_exclusive",
+        }
+        if not edits or any(getattr(self, field) is None for field in edits & required):
+            raise ValueError("supply valid product edits")
+        return self
+
+
+class ProductSchedule(Command):
+    """Replace both publication bounds, using UTC and an exclusive end."""
+
+    expected_version: Version
+    starts: Instant | None
+    ends: Instant | None
+
+    @model_validator(mode="after")
+    def check_window(self) -> Self:
+        """Reject an empty or inverted interval."""
+        if self.starts is not None and self.ends is not None and self.starts >= self.ends:
+            raise product_errors.ProductWindowError()
+        return self
+
+
+class ProductAdminView(ProductContent):
+    """Expose current content, placement, tags and lifecycle to administration."""
+
+    id: UUID
+    slug: ProductSlug
+    status: ProductStatus
+    version: Version
+    categories: ProductCategories
+    tags: ProductTags
+    publish_starts_at: datetime | None
+    publish_ends_at: datetime | None
+    archived_at: datetime | None

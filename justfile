@@ -77,8 +77,8 @@ python-shell:
 migrate:
     uv run alembic upgrade head
 
-migration message:
-    uv run alembic revision --autogenerate -m "{{message}}"
+migration $MIGRATION_MESSAGE:
+    uv run python migrations/generate_revision.py
 
 migration-heads:
     uv run alembic heads

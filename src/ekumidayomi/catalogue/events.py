@@ -79,3 +79,68 @@ class CategoryDeactivatedEvent(CategoryEvent):
     """Record the transition of a category to inactive status."""
 
     action = "catalogue.category_deactivated"
+
+
+class ProductEvent(BaseAuditEvent):
+    """Audit a product mutation using its durable ID."""
+
+    target_type: ClassVar[str] = "catalogue_product"
+
+    @property
+    def metadata(self) -> Mapping[str, object]:
+        """Keep merchandising copy and raw tags out of the audit log."""
+        return {}
+
+
+class ProductCreatedEvent(ProductEvent):
+    """Record the product created action."""
+
+    action = "catalogue.product_created"
+
+
+class ProductUpdatedEvent(ProductEvent):
+    """Record the product updated action."""
+
+    action = "catalogue.product_updated"
+
+
+class ProductCategorizedEvent(ProductEvent):
+    """Record the product categorized action."""
+
+    action = "catalogue.product_categorized"
+
+
+class ProductTaggedEvent(ProductEvent):
+    """Record the product tagged action."""
+
+    action = "catalogue.product_tagged"
+
+
+class ProductSlugChangedEvent(ProductEvent):
+    """Record the product slug changed action."""
+
+    action = "catalogue.product_slug_changed"
+
+
+class ProductScheduledEvent(ProductEvent):
+    """Record the product scheduled action."""
+
+    action = "catalogue.product_scheduled"
+
+
+class ProductPublishedEvent(ProductEvent):
+    """Record the product published action."""
+
+    action = "catalogue.product_published"
+
+
+class ProductUnpublishedEvent(ProductEvent):
+    """Record the product unpublished action."""
+
+    action = "catalogue.product_unpublished"
+
+
+class ProductArchivedEvent(ProductEvent):
+    """Record the product archived action."""
+
+    action = "catalogue.product_archived"
