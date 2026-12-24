@@ -16,10 +16,13 @@ from ekumidayomi.users.repository import find_user_by_id
 
 
 class Permission(StrEnum):
+    """Identify operations that can be granted to a local user role."""
+
     PROFILE_WRITE = "profile_write"
     USERS_READ = "users_read"
     USERS_MANAGE = "users_manage"
     AUDIT_READ = "audit_read"
+    CATALOGUE_MANAGE = "catalogue_manage"
 
 
 _PERMISSIONS = {

@@ -8,6 +8,7 @@ from alembic.script import ScriptDirectory
 from ekumidayomi.audit.model import AuditRecord
 from ekumidayomi.auth.challenge_model import EmailChallenge, PasswordCredential
 from ekumidayomi.auth.model import AuthSession, ExternalIdentity
+from ekumidayomi.catalogue.model import Category
 from ekumidayomi.db.base import Base
 from ekumidayomi.jobs.models import Job
 from ekumidayomi.outbox.model import OutboxMessage, WorkerControl
@@ -24,13 +25,15 @@ def get_script_directory() -> ScriptDirectory:
 
 
 def test_migration_chain_has_exactly_one_platform_head() -> None:
+    """Verify the migration history has the expected baseline and a single head."""
     script = get_script_directory()
 
-    assert script.get_heads() == ["6f324ef7deca"]
+    assert script.get_heads() == ["60237eda9373"]
     assert script.get_base() == "0001_sprint0_baseline"
 
 
 def test_platform_schema_revisions_form_one_linear_chain() -> None:
+    """Verify each platform revision follows its expected predecessor."""
     baseline = get_script_directory().get_revision("0001_sprint0_baseline")
     outbox = get_script_directory().get_revision("1118b82ffb5c")
     jobs = get_script_directory().get_revision("734dfb7a6638")
@@ -40,6 +43,7 @@ def test_platform_schema_revisions_form_one_linear_chain() -> None:
     auth_delivery = get_script_directory().get_revision("d6de65ed565c")
     customer_addresses = get_script_directory().get_revision("caf9c5f2d5ab")
     external_identities = get_script_directory().get_revision("6f324ef7deca")
+    categories = get_script_directory().get_revision("60237eda9373")
 
     assert baseline is not None
     assert baseline.down_revision is None
@@ -59,12 +63,15 @@ def test_platform_schema_revisions_form_one_linear_chain() -> None:
     assert customer_addresses.down_revision == "d6de65ed565c"
     assert external_identities is not None
     assert external_identities.down_revision == "caf9c5f2d5ab"
+    assert categories is not None
+    assert categories.down_revision == external_identities.revision
 
 
 def test_platform_models_are_registered_for_autogeneration() -> None:
+    """Check the expected head and the complete set of tables in the shared metadata."""
     script = get_script_directory()
 
-    assert script.get_current_head() == "6f324ef7deca"
+    assert script.get_current_head() == "60237eda9373"
     assert Job.__tablename__ == "jobs"
     assert OutboxMessage.__tablename__ == "outbox_messages"
     assert AuditRecord.__tablename__ == "audit_records"
@@ -75,9 +82,11 @@ def test_platform_models_are_registered_for_autogeneration() -> None:
     assert PasswordCredential.__tablename__ == "password_credentials"
     assert WorkerControl.__tablename__ == "outbox_worker_controls"
     assert Address.__tablename__ == "user_addresses"
+    assert Category.__tablename__ == "catalogue_categories"
     assert set(Base.metadata.tables) == {
         "audit_records",
         "auth_sessions",
+        "catalogue_categories",
         "email_challenges",
         "external_identities",
         "jobs",
