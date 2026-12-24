@@ -1,0 +1,81 @@
+"""Named mutation evidence; category copy stays outside the audit log."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import ClassVar
+from uuid import UUID
+
+from ekumidayomi.audit.events import BaseAuditEvent
+
+
+class CategoryEvent(BaseAuditEvent):
+    """Identify a category as the target of an administrative audit event."""
+
+    target_type: ClassVar[str] = "catalogue_category"
+
+    @property
+    def metadata(self) -> Mapping[str, object]:
+        """Return empty metadata for actions fully described by the event and target."""
+        return {}
+
+
+class CategoryCreatedEvent(CategoryEvent):
+    """Record creation of a catalogue category."""
+
+    action = "catalogue.category_created"
+
+
+@dataclass(frozen=True, kw_only=True)
+class CategoryUpdatedEvent(CategoryEvent):
+    """Identify the category fields affected by an edit."""
+
+    action: ClassVar[str] = "catalogue.category_updated"
+    allowed_metadata_keys: ClassVar = frozenset({"changed_fields"})
+    changed_fields: tuple[str, ...]
+
+    @property
+    def metadata(self) -> Mapping[str, object]:
+        """Return the names of the changed fields, keeping their values private."""
+        return {"changed_fields": self.changed_fields}
+
+
+@dataclass(frozen=True, kw_only=True)
+class CategoryMovedEvent(CategoryEvent):
+    """Record both placements of a category when its subtree moves."""
+
+    action: ClassVar[str] = "catalogue.category_moved"
+    allowed_metadata_keys: ClassVar = frozenset(
+        {"old_parent", "new_parent", "old_position", "new_position"}
+    )
+    old_parent: UUID | None
+    new_parent: UUID | None
+    old_position: int
+    new_position: int
+
+    @property
+    def metadata(self) -> Mapping[str, object]:
+        """Return the parent IDs and sibling positions before and after the move."""
+        return {
+            "old_parent": self.old_parent,
+            "new_parent": self.new_parent,
+            "old_position": self.old_position,
+            "new_position": self.new_position,
+        }
+
+
+class CategoryReorderedEvent(CategoryEvent):
+    """Record a category whose position changed during a sibling reorder."""
+
+    action = "catalogue.category_reordered"
+
+
+class CategoryActivatedEvent(CategoryEvent):
+    """Record the transition of a category to active status."""
+
+    action = "catalogue.category_activated"
+
+
+class CategoryDeactivatedEvent(CategoryEvent):
+    """Record the transition of a category to inactive status."""
+
+    action = "catalogue.category_deactivated"

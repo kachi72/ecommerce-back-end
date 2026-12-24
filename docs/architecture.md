@@ -48,6 +48,19 @@ payments, reviews, or other durable commerce state.
 - `GET /health/ready` checks PostgreSQL and Redis and returns `503` with safe component states
   when either dependency is unavailable.
 
+## Catalogue hierarchy
+
+Categories form a tree of up to five levels. Each row stores its parent UUID, with a null
+parent for a root. Slugs are globally unique and remain stable across moves. Positions are
+unique among siblings, including at the root. Admin moves require a free destination position
+and validate the height of the whole moved subtree. A reorder supplies every sibling and
+its current version. Position changes and their audit records commit together.
+
+Navigation follows active, navigation-visible categories from the roots. Hiding or
+deactivating a branch preserves descendant rows and their individual flags. Category lifecycle
+uses deactivation. The foreign key restricts deletion of a parent with children. Future
+product assignments should reference category IDs and require explicit reassignment.
+
 ## External providers
 
 Payment, email, shipping, analytics, and object-storage integrations are deferred to their
