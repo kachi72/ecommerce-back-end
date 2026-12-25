@@ -30,3 +30,23 @@ def product_is_public(
         and (starts is None or require_utc(starts) <= now)
         and (ends is None or now < require_utc(ends))
     )
+
+
+class CollectionStatus(StrEnum):
+    """Editorial lifecycle values stored in the collection status column."""
+
+    DRAFT = "draft"
+    PUBLISHED = "published"
+    ARCHIVED = "archived"
+
+
+def collection_is_public(
+    status: str, starts_at: datetime | None, ends_at: datetime | None, now: datetime
+) -> bool:
+    """Include the publication start instant and exclude the end instant."""
+    at = require_utc(now)
+    return (
+        status == CollectionStatus.PUBLISHED
+        and (starts_at is None or require_utc(starts_at) <= at)
+        and (ends_at is None or at < require_utc(ends_at))
+    )

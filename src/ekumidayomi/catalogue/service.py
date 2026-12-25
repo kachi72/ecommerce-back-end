@@ -21,7 +21,13 @@ from ekumidayomi.catalogue.errors import (
     CategorySlugConflictError,
     CategoryVersionConflictError,
 )
-from ekumidayomi.catalogue.model import Category, Product, ProductSlugAlias
+from ekumidayomi.catalogue.model import (
+    Category,
+    Collection,
+    CollectionProduct,
+    Product,
+    ProductSlugAlias,
+)
 from ekumidayomi.catalogue.normalization import normalize_slug
 from ekumidayomi.catalogue.schemas import (
     MAX_CATEGORY_DEPTH,
@@ -31,7 +37,7 @@ from ekumidayomi.catalogue.schemas import (
     CategoryUpdate,
     Version,
 )
-from ekumidayomi.catalogue.types import ProductStatus
+from ekumidayomi.catalogue.types import CollectionStatus, ProductStatus
 from ekumidayomi.core.types import utc_now
 from ekumidayomi.db.uow import UnitOfWork
 
@@ -436,3 +442,297 @@ async def archive_product(
     row.archived_at = utc_now()
     row.publish_starts_at = row.publish_ends_at = None
     return await _finish_product(uow, row, audit_actor, events.ProductArchivedEvent, correlation_id)
+
+
+async def _collection_actor(uow: UnitOfWork, actor: Actor) -> AuditActor:
+    """Authorize the admin and serialize catalogue collection writers."""
+    await authorize(uow, actor, Permission.CATALOGUE_MANAGE, lock=True)
+    await repo.lock_collections(uow)
+    return AuditActor(ActorKind.ADMINISTRATOR, actor.user_id)
+
+
+async def _collection_write(
+    uow: UnitOfWork, actor: Actor, key: UUID, version: int
+) -> tuple[AuditActor, Collection]:
+    """Load an editable collection under lock and verify the caller's version."""
+    admin = await _collection_actor(uow, actor)
+    row = await repo.find_collection(uow, key, lock=True)
+    if row is None:
+        raise pe.CollectionNotFoundError()
+    if type(version) is not int or version != row.version:
+        raise pe.CollectionVersionConflictError()
+    if row.status == CollectionStatus.ARCHIVED:
+        raise pe.CollectionTransitionError()
+    return admin, row
+
+
+async def _check_collection_slug(uow: UnitOfWork, slug: str, key: UUID) -> None:
+    """Reserve a collection slug while holding the collection writer lock."""
+    used = await uow.session.scalar(
+        sa.select(Collection.id).where(Collection.slug == slug, Collection.id != key)
+    )
+    if used is not None:
+        raise pe.CollectionSlugConflictError()
+
+
+async def _finish_collection(
+    uow: UnitOfWork, row: Collection, event: events.CollectionEvent
+) -> Collection:
+    """Increment the aggregate version and commit the mutation with its audit record."""
+    row.version += 1
+    record_event(uow, event)
+    await uow.commit()
+    return row
+
+
+async def create_collection(
+    uow: UnitOfWork, actor: Actor, data: ps.CollectionCreate, *, correlation_id: str
+) -> Collection:
+    """Create a version-one editorial draft."""
+    admin = await _collection_actor(uow, actor)
+    key = uuid4()
+    await _check_collection_slug(uow, data.slug, key)
+    row = Collection(id=key, **data.model_dump())
+    uow.session.add(row)
+    record_event(
+        uow,
+        events.CollectionCreatedEvent(actor=admin, target_id=key, correlation_id=correlation_id),
+    )
+    await uow.commit()
+    return row
+
+
+async def update_collection(
+    uow: UnitOfWork, actor: Actor, key: UUID, data: ps.CollectionUpdate, *, correlation_id: str
+) -> Collection:
+    """Apply supplied editorial changes and retain omitted fields."""
+    admin, row = await _collection_write(uow, actor, key, data.expected_version)
+    if data.slug is not None:
+        await _check_collection_slug(uow, data.slug, key)
+    for field, value in data.model_dump(exclude_unset=True, exclude={"expected_version"}).items():
+        setattr(row, field, value)
+    return await _finish_collection(
+        uow,
+        row,
+        events.CollectionUpdatedEvent(actor=admin, target_id=key, correlation_id=correlation_id),
+    )
+
+
+async def schedule_collection(
+    uow: UnitOfWork, actor: Actor, key: UUID, data: ps.CollectionSchedule, *, correlation_id: str
+) -> Collection:
+    """Set or clear the publication bounds while preserving lifecycle status."""
+    admin, row = await _collection_write(uow, actor, key, data.expected_version)
+    row.publish_starts_at, row.publish_ends_at = data.starts_at, data.ends_at
+    return await _finish_collection(
+        uow,
+        row,
+        events.CollectionScheduledEvent(actor=admin, target_id=key, correlation_id=correlation_id),
+    )
+
+
+async def publish_collection(
+    uow: UnitOfWork, actor: Actor, key: UUID, version: int, *, correlation_id: str
+) -> Collection:
+    """Publish a draft containing a currently eligible product."""
+    admin, row = await _collection_write(uow, actor, key, version)
+    if row.status != CollectionStatus.DRAFT:
+        raise pe.CollectionTransitionError()
+    if not await repo.has_publishable_member(uow, key, utc_now()):
+        raise pe.CollectionNotReadyError()
+    row.status = CollectionStatus.PUBLISHED.value
+    return await _finish_collection(
+        uow,
+        row,
+        events.CollectionPublishedEvent(actor=admin, target_id=key, correlation_id=correlation_id),
+    )
+
+
+async def unpublish_collection(
+    uow: UnitOfWork, actor: Actor, key: UUID, version: int, *, correlation_id: str
+) -> Collection:
+    """Return a published collection to draft."""
+    admin, row = await _collection_write(uow, actor, key, version)
+    if row.status != CollectionStatus.PUBLISHED:
+        raise pe.CollectionTransitionError()
+    row.status = CollectionStatus.DRAFT.value
+    return await _finish_collection(
+        uow,
+        row,
+        events.CollectionUnpublishedEvent(
+            actor=admin, target_id=key, correlation_id=correlation_id
+        ),
+    )
+
+
+async def archive_collection(
+    uow: UnitOfWork, actor: Actor, key: UUID, version: int, *, correlation_id: str
+) -> Collection:
+    """Archive an editable collection and release its homepage position."""
+    admin, row = await _collection_write(uow, actor, key, version)
+    row.status = CollectionStatus.ARCHIVED.value
+    row.homepage_position = None
+    return await _finish_collection(
+        uow,
+        row,
+        events.CollectionArchivedEvent(actor=admin, target_id=key, correlation_id=correlation_id),
+    )
+
+
+async def place_collection(
+    uow: UnitOfWork, actor: Actor, key: UUID, data: ps.HomepagePlacement, *, correlation_id: str
+) -> Collection:
+    """Feature in an available homepage slot, or remove a feature with a null slot."""
+    admin, row = await _collection_write(uow, actor, key, data.expected_version)
+    if data.position is not None:
+        used = await uow.session.scalar(
+            sa.select(Collection.id).where(
+                Collection.id != key, Collection.homepage_position == data.position
+            )
+        )
+        if used is not None:
+            raise pe.CollectionOrderError()
+    row.homepage_position = data.position
+    return await _finish_collection(
+        uow,
+        row,
+        events.CollectionHomepageReorderedEvent(
+            actor=admin, target_id=key, correlation_id=correlation_id
+        ),
+    )
+
+
+async def reorder_homepage(
+    uow: UnitOfWork,
+    actor: Actor,
+    placements: tuple[ps.FeaturedCollectionVersion, ...],
+    *,
+    correlation_id: str,
+) -> None:
+    """Atomically reorder every featured collection using its observed version."""
+    admin = await _collection_actor(uow, actor)
+    rows = {
+        row.id: row
+        for row in await uow.session.scalars(
+            sa.select(Collection)
+            .where(Collection.homepage_position.is_not(None))
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    }
+    if len(rows) != len(placements) or set(rows) != {item.id for item in placements}:
+        raise pe.CollectionOrderError()
+    if any(item.expected_version != rows[item.id].version for item in placements):
+        raise pe.CollectionVersionConflictError()
+    for position, item in enumerate(placements):
+        row = rows[item.id]
+        if row.homepage_position != position:
+            row.homepage_position = position
+            row.version += 1
+            record_event(
+                uow,
+                events.CollectionHomepageReorderedEvent(
+                    actor=admin, target_id=row.id, correlation_id=correlation_id
+                ),
+            )
+    await uow.commit()
+
+
+async def add_collection_product(
+    uow: UnitOfWork,
+    actor: Actor,
+    key: UUID,
+    data: ps.CollectionMembershipInput,
+    *,
+    correlation_id: str,
+) -> Collection:
+    """Assign a product once at a free editorial position."""
+    admin, row = await _collection_write(uow, actor, key, data.expected_version)
+    if await repo.find_product(uow, data.product_id) is None:
+        raise pe.ProductNotFoundError()
+    members = await repo.collection_members(uow, key)
+    if any(member.product_id == data.product_id for member in members):
+        raise pe.CollectionDuplicateMemberError()
+    if any(member.position == data.position for member in members):
+        raise pe.CollectionOrderError()
+    uow.session.add(
+        CollectionProduct(
+            collection_id=key,
+            product_id=data.product_id,
+            position=data.position,
+            visible_starts_at=data.starts_at,
+            visible_ends_at=data.ends_at,
+        )
+    )
+    return await _finish_collection(
+        uow,
+        row,
+        events.CollectionProductAddedEvent(
+            actor=admin, target_id=key, product_id=data.product_id, correlation_id=correlation_id
+        ),
+    )
+
+
+async def _member(uow: UnitOfWork, key: UUID, member_id: UUID) -> CollectionProduct:
+    """Find a membership owned by this collection."""
+    member = await uow.session.get(CollectionProduct, member_id, populate_existing=True)
+    if member is None or member.collection_id != key:
+        raise pe.CollectionMemberNotFoundError()
+    return member
+
+
+async def schedule_collection_member(
+    uow: UnitOfWork,
+    actor: Actor,
+    key: UUID,
+    member_id: UUID,
+    data: ps.CollectionSchedule,
+    *,
+    correlation_id: str,
+) -> Collection:
+    """Replace the member visibility window without moving the product."""
+    admin, row = await _collection_write(uow, actor, key, data.expected_version)
+    member = await _member(uow, key, member_id)
+    member.visible_starts_at, member.visible_ends_at = data.starts_at, data.ends_at
+    return await _finish_collection(
+        uow,
+        row,
+        events.CollectionMemberScheduledEvent(
+            actor=admin, target_id=key, product_id=member.product_id, correlation_id=correlation_id
+        ),
+    )
+
+
+async def remove_collection_product(
+    uow: UnitOfWork, actor: Actor, key: UUID, member_id: UUID, version: int, *, correlation_id: str
+) -> Collection:
+    """Remove the membership and preserve the product."""
+    admin, row = await _collection_write(uow, actor, key, version)
+    member = await _member(uow, key, member_id)
+    await uow.session.delete(member)
+    return await _finish_collection(
+        uow,
+        row,
+        events.CollectionProductRemovedEvent(
+            actor=admin, target_id=key, product_id=member.product_id, correlation_id=correlation_id
+        ),
+    )
+
+
+async def reorder_collection_products(
+    uow: UnitOfWork, actor: Actor, key: UUID, data: ps.CollectionReorder, *, correlation_id: str
+) -> Collection:
+    """Apply the complete member ordering under the deferred position constraint."""
+    admin, row = await _collection_write(uow, actor, key, data.expected_version)
+    members = {member.id: member for member in await repo.collection_members(uow, key)}
+    if set(data.member_ids) != set(members):
+        raise pe.CollectionOrderError()
+    for position, member_id in enumerate(data.member_ids):
+        members[member_id].position = position
+    return await _finish_collection(
+        uow,
+        row,
+        events.CollectionProductsReorderedEvent(
+            actor=admin, target_id=key, correlation_id=correlation_id
+        ),
+    )

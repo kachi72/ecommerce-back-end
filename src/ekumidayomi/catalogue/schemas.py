@@ -20,6 +20,7 @@ from pydantic import (
 )
 
 from ekumidayomi.catalogue import errors as product_errors
+from ekumidayomi.catalogue.errors import CollectionOrderError, CollectionWindowError
 from ekumidayomi.catalogue.model import Category
 from ekumidayomi.catalogue.normalization import normalize_label, normalize_slug
 from ekumidayomi.catalogue.types import ProductStatus
@@ -311,3 +312,113 @@ class ProductAdminView(ProductContent):
     publish_starts_at: datetime | None
     publish_ends_at: datetime | None
     archived_at: datetime | None
+
+
+type EditorialSummary = Annotated[
+    str, AfterValidator(lambda value: normalize_label(value, maximum=300))
+]
+
+
+class CollectionCreate(Command):
+    """Create an editorial draft with normalized copy and a unique collection slug."""
+
+    title: Text160
+    slug: Slug
+    short_description: EditorialSummary | None = None
+    description: ProductCopy | None = None
+
+
+class CollectionUpdate(Command):
+    """Patch supplied editorial fields at the observed version."""
+
+    expected_version: Version
+    title: Text160 | None = None
+    slug: Slug | None = None
+    short_description: EditorialSummary | None = None
+    description: ProductCopy | None = None
+
+    @model_validator(mode="after")
+    def validate_edits(self) -> Self:
+        """Require an edit and reserve explicit nulls for optional copy."""
+        edits = self.model_fields_set - {"expected_version"}
+        if not edits or any(getattr(self, key) is None for key in edits & {"title", "slug"}):
+            raise ValueError("supply valid editorial fields")
+        return self
+
+
+class CollectionWindow(Command):
+    """Replace both bounds of an optional UTC visibility window."""
+
+    starts_at: Instant | None = None
+    ends_at: Instant | None = None
+
+    @model_validator(mode="after")
+    def validate_order(self) -> Self:
+        """Reject an empty or inverted interval."""
+        if (
+            self.starts_at is not None
+            and self.ends_at is not None
+            and self.starts_at >= self.ends_at
+        ):
+            raise CollectionWindowError()
+        return self
+
+
+class CollectionSchedule(CollectionWindow):
+    """Set a versioned collection publication window."""
+
+    expected_version: Version
+
+
+class CollectionMembershipInput(CollectionSchedule):
+    """Place one product at a free position, optionally for a limited time."""
+
+    product_id: UUID
+    position: Position
+
+
+class CollectionReorder(Command):
+    """Supply every current membership ID in its desired order."""
+
+    expected_version: Version
+    member_ids: tuple[UUID, ...]
+
+    @field_validator("member_ids")
+    @classmethod
+    def unique_members(cls, ids: tuple[UUID, ...]) -> tuple[UUID, ...]:
+        """Reject repeated membership IDs."""
+        if len(ids) != len(set(ids)):
+            raise CollectionOrderError()
+        return ids
+
+
+class FeaturedCollectionVersion(Command):
+    """Identify one featured collection and its observed version."""
+
+    id: UUID
+    expected_version: Version
+
+
+class HomepagePlacement(Command):
+    """Assign one collection a homepage slot or clear its slot."""
+
+    expected_version: Version
+    position: Position | None
+
+
+class CollectionSummary(Command):
+    """Public editorial information for collection lists."""
+
+    model_config = ConfigDict(from_attributes=True, extra="ignore", frozen=True)
+    id: UUID
+    slug: Slug
+    title: Text160
+    short_description: EditorialSummary | None
+    homepage_position: Position | None
+
+
+class CollectionView(CollectionSummary):
+    """Editorial detail with public product IDs in merchandising order."""
+
+    description: ProductCopy | None
+    product_ids: tuple[UUID, ...]

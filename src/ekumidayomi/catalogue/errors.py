@@ -134,3 +134,66 @@ class ProductNotReadyError(ValidationError):
         if not missing or not set(missing) <= allowed:
             raise ValueError("invalid publication requirements")
         super().__init__(details={"missing": tuple(sorted(set(missing)))})
+
+
+class CollectionNotFoundError(NotFoundError):
+    """Collection was not found."""
+
+    code = "catalogue_collection_not_found"
+    message = "Collection was not found."
+
+
+class CollectionSlugConflictError(ConflictError):
+    """Collection slug is already in use."""
+
+    code = "catalogue_collection_slug_conflict"
+    message = "Collection slug is already in use."
+
+
+class CollectionWindowError(ValidationError):
+    """The end of a visibility window must follow its start."""
+
+    code = "catalogue_collection_window"
+    message = "The end of a visibility window must follow its start."
+
+
+class CollectionTransitionError(ConflictError):
+    """This collection transition is unavailable."""
+
+    code = "catalogue_collection_transition"
+    message = "This collection transition is unavailable."
+
+
+class CollectionDuplicateMemberError(ConflictError):
+    """Product is already in this collection."""
+
+    code = "catalogue_collection_duplicate_member"
+    message = "Product is already in this collection."
+
+
+class CollectionOrderError(ValidationError):
+    """The requested placement or order is invalid."""
+
+    code = "catalogue_collection_order"
+    message = "The requested placement or order is invalid."
+
+
+class CollectionNotReadyError(ConflictError):
+    """Publication requires a currently visible product."""
+
+    code = "catalogue_collection_not_ready"
+    message = "Publication requires a currently visible product."
+
+
+class CollectionVersionConflictError(ConflictError):
+    """Collection has changed. Reload before editing."""
+
+    code = "catalogue_collection_version_conflict"
+    message = "Collection has changed. Reload before editing."
+
+
+class CollectionMemberNotFoundError(NotFoundError):
+    """Product membership was not found."""
+
+    code = "catalogue_collection_member_not_found"
+    message = "Product membership was not found."

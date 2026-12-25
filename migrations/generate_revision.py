@@ -1,4 +1,4 @@
-"""Autogenerate a sequentially named migration with an Alembic-assigned revision ID."""
+"""Autogenerate a migration using its sequence number as the revision ID."""
 
 import os
 from pathlib import Path
@@ -22,8 +22,7 @@ def generate_revision(message: str) -> None:
     try:
         scripts = ScriptDirectory.from_config(config)
         next_number = 1 + sum(1 for _ in scripts.walk_revisions(head="head"))
-        config.set_main_option("file_template", f"{next_number:03d}_%%(slug)s")
-        command.revision(config, message=message, autogenerate=True)
+        command.revision(config, message=message, autogenerate=True, rev_id=f"{next_number:03d}")
     finally:
         lock.rmdir()
 
