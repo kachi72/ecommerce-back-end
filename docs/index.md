@@ -14,6 +14,7 @@ migrations
 testing
 operations
 authentication
+editorial-collections
 runbooks/auth-email-delivery
 adr/0001-production-infrastructure
 ```

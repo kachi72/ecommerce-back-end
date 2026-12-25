@@ -144,3 +144,93 @@ class ProductArchivedEvent(ProductEvent):
     """Record the product archived action."""
 
     action = "catalogue.product_archived"
+
+
+class CollectionEvent(BaseAuditEvent):
+    """Record an admin action against a collection."""
+
+    target_type: ClassVar[str] = "catalogue_collection"
+
+    @property
+    def metadata(self) -> Mapping[str, object]:
+        """Use the event action and target ID for collection-wide mutations."""
+        return {}
+
+
+@dataclass(frozen=True, kw_only=True)
+class CollectionMemberEvent(CollectionEvent):
+    """Identify the product affected by a membership mutation."""
+
+    product_id: UUID
+    allowed_metadata_keys: ClassVar = frozenset({"product_id"})
+
+    @property
+    def metadata(self) -> Mapping[str, object]:
+        """Expose only the stable product ID."""
+        return {"product_id": str(self.product_id)}
+
+
+class CollectionCreatedEvent(CollectionEvent):
+    """Audit the created collection action."""
+
+    action = "catalogue.collection_created"
+
+
+class CollectionUpdatedEvent(CollectionEvent):
+    """Audit the updated collection action."""
+
+    action = "catalogue.collection_updated"
+
+
+class CollectionScheduledEvent(CollectionEvent):
+    """Audit the scheduled collection action."""
+
+    action = "catalogue.collection_scheduled"
+
+
+class CollectionPublishedEvent(CollectionEvent):
+    """Audit the published collection action."""
+
+    action = "catalogue.collection_published"
+
+
+class CollectionUnpublishedEvent(CollectionEvent):
+    """Audit the unpublished collection action."""
+
+    action = "catalogue.collection_unpublished"
+
+
+class CollectionArchivedEvent(CollectionEvent):
+    """Audit the archived collection action."""
+
+    action = "catalogue.collection_archived"
+
+
+class CollectionHomepageReorderedEvent(CollectionEvent):
+    """Audit the homepage reordered collection action."""
+
+    action = "catalogue.collection_homepage_reordered"
+
+
+class CollectionProductAddedEvent(CollectionMemberEvent):
+    """Audit the product added collection action."""
+
+    action = "catalogue.collection_product_added"
+
+
+class CollectionProductRemovedEvent(CollectionMemberEvent):
+    """Audit the product removed collection action."""
+
+    action = "catalogue.collection_product_removed"
+
+
+class CollectionMemberScheduledEvent(CollectionMemberEvent):
+    """Audit the member scheduled collection action."""
+
+    action = "catalogue.collection_member_scheduled"
+
+
+class CollectionProductsReorderedEvent(CollectionEvent):
+    """Audit the products reordered collection action."""
+
+    action = "catalogue.collection_products_reordered"

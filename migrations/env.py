@@ -12,6 +12,8 @@ from ekumidayomi.auth.challenge_model import EmailChallenge, PasswordCredential
 from ekumidayomi.auth.model import AuthSession, ExternalIdentity
 from ekumidayomi.catalogue.model import (
     Category,
+    Collection,
+    CollectionProduct,
     Product,
     ProductCategory,
     ProductSlugAlias,
@@ -32,6 +34,8 @@ _REGISTERED_MODELS = (
     ProductSlugAlias,
     ProductTag,
     Tag,
+    Collection,
+    CollectionProduct,
     AuditRecord,
     Job,
     OutboxMessage,

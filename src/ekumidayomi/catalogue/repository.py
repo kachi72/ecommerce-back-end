@@ -12,13 +12,15 @@ from sqlalchemy.sql.selectable import CTE
 from ekumidayomi.catalogue import schemas as product_schemas
 from ekumidayomi.catalogue.model import (
     Category,
+    Collection,
+    CollectionProduct,
     Product,
     ProductCategory,
     ProductSlugAlias,
     ProductTag,
     Tag,
 )
-from ekumidayomi.catalogue.types import ProductStatus
+from ekumidayomi.catalogue.types import CollectionStatus, ProductStatus
 from ekumidayomi.core.types import require_utc
 from ekumidayomi.db.uow import UnitOfWork
 
@@ -223,4 +225,107 @@ async def product_admin_view(uow: UnitOfWork, product: Product) -> product_schem
         publish_ends_at=product.publish_ends_at,
         categories=product_schemas.ProductCategories(primary=ids[0], secondary=tuple(ids[1:])),
         tags=product_schemas.ProductTags(labels=tuple(labels)),
+    )
+
+
+async def lock_collections(uow: UnitOfWork) -> None:
+    """Serialize collection writes, including reservations shared across collections."""
+    await uow.session.execute(sa.select(sa.func.pg_advisory_xact_lock(3_002_001)))
+
+
+async def find_collection(uow: UnitOfWork, key: UUID, *, lock: bool = False) -> Collection | None:
+    """Get fresh state and optionally lock the collection until transaction end."""
+    return await uow.session.get(Collection, key, with_for_update=lock, populate_existing=True)
+
+
+def public_collection_condition(at: datetime) -> ColumnElement[bool]:
+    """SQL visibility predicate shared by storefront collection queries."""
+    now = require_utc(at)
+    return sa.and_(
+        Collection.status == CollectionStatus.PUBLISHED.value,
+        sa.or_(Collection.publish_starts_at.is_(None), Collection.publish_starts_at <= now),
+        sa.or_(Collection.publish_ends_at.is_(None), Collection.publish_ends_at > now),
+    )
+
+
+def _visible_members(
+    key: UUID | sa.orm.InstrumentedAttribute[UUID], at: datetime
+) -> sa.Select[tuple[UUID]]:
+    """Select products eligible through both their own state and their membership window."""
+    now = require_utc(at)
+    return (
+        sa.select(Product.id)
+        .select_from(CollectionProduct)
+        .join(Product, Product.id == CollectionProduct.product_id)
+        .where(
+            CollectionProduct.collection_id == key,
+            public_product_condition(now),
+            sa.or_(
+                CollectionProduct.visible_starts_at.is_(None),
+                CollectionProduct.visible_starts_at <= now,
+            ),
+            sa.or_(
+                CollectionProduct.visible_ends_at.is_(None), CollectionProduct.visible_ends_at > now
+            ),
+        )
+    )
+
+
+async def has_publishable_member(uow: UnitOfWork, key: UUID, at: datetime) -> bool:
+    """Check that at least one member is currently eligible for publication."""
+    return bool(await uow.session.scalar(sa.select(_visible_members(key, at).exists())))
+
+
+async def collection_members(uow: UnitOfWork, key: UUID) -> tuple[CollectionProduct, ...]:
+    """Return all admin memberships, including scheduled and unpublished products."""
+    stmt = (
+        sa.select(CollectionProduct)
+        .where(CollectionProduct.collection_id == key)
+        .order_by(CollectionProduct.position, CollectionProduct.id)
+        .execution_options(populate_existing=True)
+    )
+    return tuple(await uow.session.scalars(stmt))
+
+
+async def public_collections(
+    uow: UnitOfWork, at: datetime, *, homepage: bool = False
+) -> tuple[product_schemas.CollectionSummary, ...]:
+    """List visible collections, using explicit slot order on the homepage."""
+    stmt = sa.select(Collection).where(public_collection_condition(at))
+    if homepage:
+        stmt = stmt.where(Collection.homepage_position.is_not(None)).order_by(
+            Collection.homepage_position
+        )
+    rows = await uow.session.scalars(
+        stmt.order_by(Collection.slug, Collection.id).execution_options(populate_existing=True)
+    )
+    return tuple(product_schemas.CollectionSummary.model_validate(row) for row in rows)
+
+
+async def public_collection_view(
+    uow: UnitOfWork, slug: str, at: datetime
+) -> product_schemas.CollectionView | None:
+    """Read a collection and eligible product IDs together in one database snapshot."""
+    members = (
+        _visible_members(Collection.id, at)
+        .correlate(Collection)
+        .add_columns(CollectionProduct.position.label("position"))
+        .lateral("members")
+    )
+    stmt = (
+        sa.select(Collection, members.c.id)
+        .outerjoin(members, sa.true())
+        .where(Collection.slug == slug, public_collection_condition(at))
+        .order_by(members.c.position, members.c.id)
+        .execution_options(populate_existing=True)
+    )
+    rows = (await uow.session.execute(stmt)).all()
+    if not rows:
+        return None
+    collection = rows[0][0]
+    summary = product_schemas.CollectionSummary.model_validate(collection)
+    return product_schemas.CollectionView(
+        **summary.model_dump(),
+        description=collection.description,
+        product_ids=tuple(key for _, key in rows if key is not None),
     )

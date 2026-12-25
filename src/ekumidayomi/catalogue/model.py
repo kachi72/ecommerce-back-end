@@ -154,3 +154,71 @@ class ProductTag(Base):
 
     product_id: Mapped[UUID] = mapped_column(sa.UUID, primary_key=True)
     tag_id: Mapped[UUID] = mapped_column(sa.UUID, primary_key=True)
+
+
+class Collection(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A flat editorial grouping with a publication window and optional homepage slot."""
+
+    __tablename__ = "catalogue_collections"
+    __table_args__ = (
+        sa.UniqueConstraint("slug"),
+        sa.UniqueConstraint(
+            "homepage_position",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+        sa.CheckConstraint(
+            "homepage_position IS NULL OR homepage_position >= 0",
+            name="homepage_position_non_negative",
+        ),
+        sa.CheckConstraint("version >= 1", name="version_positive"),
+        sa.CheckConstraint(
+            "publish_ends_at > publish_starts_at",
+            name="publication_window_ordered",
+        ),
+        sa.Index(None, "status", "publish_starts_at", "publish_ends_at"),
+    )
+
+    slug: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    title: Mapped[str] = mapped_column(sa.String(160), nullable=False)
+    short_description: Mapped[str | None] = mapped_column(sa.String(300), nullable=True)
+    description: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
+    status: Mapped[str] = mapped_column(
+        sa.String(20), nullable=False, default="draft", server_default="draft"
+    )
+    publish_starts_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    publish_ends_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    homepage_position: Mapped[int | None] = mapped_column(sa.Integer)
+    hero_media_id: Mapped[UUID | None] = mapped_column(sa.UUID(as_uuid=True))
+    version: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=1, server_default="1")
+
+
+class CollectionProduct(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """One ordered, optionally scheduled product placement within a collection."""
+
+    __tablename__ = "catalogue_collection_products"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["collection_id"], ["catalogue_collections.id"], ondelete="CASCADE"
+        ),
+        sa.ForeignKeyConstraint(["product_id"], ["catalogue_products.id"], ondelete="RESTRICT"),
+        sa.UniqueConstraint("collection_id", "product_id"),
+        sa.UniqueConstraint(
+            "collection_id",
+            "position",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+        sa.CheckConstraint("position >= 0", name="position_non_negative"),
+        sa.CheckConstraint(
+            "visible_ends_at > visible_starts_at",
+            name="visibility_window_ordered",
+        ),
+        sa.Index(None, "collection_id", "visible_starts_at", "visible_ends_at"),
+    )
+
+    collection_id: Mapped[UUID] = mapped_column(sa.UUID(as_uuid=True), nullable=False)
+    product_id: Mapped[UUID] = mapped_column(sa.UUID(as_uuid=True), nullable=False)
+    position: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    visible_starts_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    visible_ends_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))

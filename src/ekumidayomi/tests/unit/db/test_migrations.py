@@ -17,7 +17,7 @@ from ekumidayomi.users.model import User
 
 PROJECT_ROOT = Path(__file__).resolve().parents[5]
 ALEMBIC_CONFIG = PROJECT_ROOT / "alembic.ini"
-EXPECTED_HEAD = "f78445e50354"
+EXPECTED_HEAD = "012"
 
 
 def get_script_directory() -> ScriptDirectory:
@@ -45,7 +45,8 @@ def test_platform_schema_revisions_form_one_linear_chain() -> None:
     customer_addresses = get_script_directory().get_revision("caf9c5f2d5ab")
     external_identities = get_script_directory().get_revision("6f324ef7deca")
     categories = get_script_directory().get_revision("60237eda9373")
-    products = get_script_directory().get_revision(EXPECTED_HEAD)
+    products = get_script_directory().get_revision("f78445e50354")
+    collections = get_script_directory().get_revision("012")
 
     assert baseline is not None
     assert baseline.down_revision is None
@@ -69,13 +70,18 @@ def test_platform_schema_revisions_form_one_linear_chain() -> None:
     assert categories.down_revision == external_identities.revision
     assert products is not None
     assert products.down_revision == categories.revision
+    assert collections is not None
+    assert collections.down_revision == products.revision
 
 
 def test_migration_filenames_follow_revision_order() -> None:
     """Keep filename prefixes sequential from the baseline to the current head."""
     revisions = list(get_script_directory().walk_revisions(head="head"))
     for number, revision in enumerate(reversed(revisions), start=1):
-        assert Path(revision.path).name.startswith(f"{number:03d}_")
+        prefix = f"{number:03d}"
+        assert Path(revision.path).name.startswith(f"{prefix}_")
+        if number >= 12:
+            assert revision.revision == prefix
 
 
 def test_platform_models_are_registered_for_autogeneration() -> None:
@@ -98,6 +104,8 @@ def test_platform_models_are_registered_for_autogeneration() -> None:
         "audit_records",
         "auth_sessions",
         "catalogue_categories",
+        "catalogue_collection_products",
+        "catalogue_collections",
         "catalogue_product_categories",
         "catalogue_product_slug_aliases",
         "catalogue_product_tags",
