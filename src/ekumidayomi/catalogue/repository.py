@@ -5,7 +5,7 @@ from uuid import UUID
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, InstrumentedAttribute
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import CTE
 
@@ -254,7 +254,7 @@ def public_collection_condition(at: datetime) -> ColumnElement[bool]:
 
 
 def _visible_members(
-    key: UUID | sa.orm.InstrumentedAttribute[UUID], at: datetime
+    key: UUID | InstrumentedAttribute[UUID], at: datetime
 ) -> sa.Select[tuple[UUID]]:
     """Select products eligible through both their own state and their membership window."""
     now = require_utc(at)
