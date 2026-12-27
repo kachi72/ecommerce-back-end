@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import (
@@ -24,6 +24,7 @@ from ekumidayomi.catalogue import variants as rules
 from ekumidayomi.catalogue.errors import CollectionOrderError, CollectionWindowError
 from ekumidayomi.catalogue.model import Category
 from ekumidayomi.catalogue.normalization import normalize_label, normalize_slug
+from ekumidayomi.catalogue.query import CatalogueQuery as CatalogueQuery
 from ekumidayomi.catalogue.types import ProductStatus
 from ekumidayomi.core.types import require_utc
 
@@ -531,3 +532,65 @@ class AdminVariantView(VariantView):
     sku: str
     version: Version
     is_active: bool
+
+
+class CategoryBreadcrumb(Command):
+    """Expose a category's public identity in a navigation trail."""
+
+    slug: str
+    name: str
+
+
+class CategoryNode(CategoryBreadcrumb):
+    """Describe a visible navigation node and its root-to-self trail."""
+
+    breadcrumbs: tuple[CategoryBreadcrumb, ...]
+    children: tuple[CategoryNode, ...]
+
+
+class UnavailableCommerceProjection(Command):
+    """Distinguish an unavailable commerce domain from a zero-valued result."""
+
+    available: Literal[False] = False
+    reason: Literal["pricing_pending", "inventory_pending", "ratings_pending"]
+
+
+class ProductSummary(Command):
+    """Expose the product identity and copy needed for a product card."""
+
+    id: UUID
+    slug: str
+    name: str
+    short_description: str
+    media: tuple[()] = ()
+    price: UnavailableCommerceProjection = UnavailableCommerceProjection(reason="pricing_pending")
+    availability: UnavailableCommerceProjection = UnavailableCommerceProjection(
+        reason="inventory_pending"
+    )
+    rating: UnavailableCommerceProjection = UnavailableCommerceProjection(reason="ratings_pending")
+
+
+class ProductDetail(ProductSummary):
+    """Extend a public card with copy and selectable configurations."""
+
+    description: str
+    material: str | None
+    care_instructions: str | None
+    fit_notes: str | None
+    options: tuple[OptionView, ...]
+    variants: tuple[VariantView, ...]
+
+
+class CataloguePage[T](Command):
+    """Return an ordered page and its total before pagination."""
+
+    items: tuple[T, ...]
+    page: int
+    page_size: int
+    total: int
+
+
+class CanonicalProduct(Command):
+    """Carry the destination for a historical product slug."""
+
+    slug: ProductSlug

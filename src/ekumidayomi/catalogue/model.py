@@ -6,6 +6,7 @@ from uuid import UUID
 import sqlalchemy as sa
 from sqlalchemy.orm import Mapped, mapped_column
 
+from ekumidayomi.catalogue.search import search_vector
 from ekumidayomi.db.base import ArchivedAtMixin, Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 
@@ -324,3 +325,18 @@ class VariantOptionValue(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     variant_id: Mapped[UUID] = mapped_column(sa.UUID(as_uuid=True), nullable=False)
     option_id: Mapped[UUID] = mapped_column(sa.UUID(as_uuid=True), nullable=False)
     value_id: Mapped[UUID] = mapped_column(sa.UUID(as_uuid=True), nullable=False)
+
+
+for _table, _columns in (
+    (Base.metadata.tables[Product.__tablename__], ("name", "short_description", "description")),
+    (Base.metadata.tables[Tag.__tablename__], ("name",)),
+    (Base.metadata.tables[Category.__tablename__], ("name",)),
+    (Base.metadata.tables[Collection.__tablename__], ("title",)),
+):
+    _table.append_constraint(
+        sa.Index(
+            None,
+            search_vector(*(_table.c[name] for name in _columns)),
+            postgresql_using="gin",
+        )
+    )
