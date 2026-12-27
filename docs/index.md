@@ -15,6 +15,7 @@ testing
 operations
 authentication
 editorial-collections
+customer-catalogue
 runbooks/auth-email-delivery
 adr/0001-production-infrastructure
 ```

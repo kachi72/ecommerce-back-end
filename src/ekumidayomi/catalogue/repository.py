@@ -1,5 +1,6 @@
 """Explicit adjacency-list queries. Writers serialize structural checks in PostgreSQL."""
 
+from collections import defaultdict
 from datetime import datetime
 from uuid import UUID
 
@@ -9,7 +10,9 @@ from sqlalchemy.orm import InstrumentedAttribute, aliased
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import CTE
 
+from ekumidayomi.audit.model import AuditRecord
 from ekumidayomi.catalogue import schemas as product_schemas
+from ekumidayomi.catalogue.errors import ProductNotFoundError
 from ekumidayomi.catalogue.model import (
     Category,
     Collection,
@@ -24,6 +27,8 @@ from ekumidayomi.catalogue.model import (
     Tag,
     VariantOptionValue,
 )
+from ekumidayomi.catalogue.query import CatalogueQuery
+from ekumidayomi.catalogue.search import search_vector
 from ekumidayomi.catalogue.types import CollectionStatus, ProductStatus
 from ekumidayomi.core.types import require_utc
 from ekumidayomi.db.uow import UnitOfWork
@@ -472,4 +477,218 @@ async def public_variant_views(
     return tuple(
         product_schemas.VariantView(id=v.id, name=v.name, selections=v.selections)
         for v in await variant_views(uow, key, public_at=at)
+    )
+
+
+async def navigation(uow: UnitOfWork) -> tuple[product_schemas.CategoryNode, ...]:
+    """Build ordered public nodes and breadcrumbs while pruning whole hidden branches."""
+    children: dict[UUID | None, list[Category]] = defaultdict(list)
+    for row in await category_tree(uow, public_only=True):
+        children[row.parent_id].append(row)
+
+    def node(
+        row: Category, trail: tuple[product_schemas.CategoryBreadcrumb, ...]
+    ) -> product_schemas.CategoryNode:
+        """Extend the parent's breadcrumb trail by this node."""
+        crumb = product_schemas.CategoryBreadcrumb(slug=row.slug, name=row.name)
+        path = (*trail, crumb)
+        return product_schemas.CategoryNode(
+            slug=row.slug,
+            name=row.name,
+            breadcrumbs=path,
+            children=tuple(node(child, path) for child in children[row.id]),
+        )
+
+    return tuple(node(root, ()) for root in children[None])
+
+
+def _variant_matches(query: CatalogueQuery) -> ColumnElement[bool]:
+    """Require every requested choice on one eligible variant of the product."""
+    match = sa.select(ProductVariant.id).where(
+        ProductVariant.product_id == Product.id, ProductVariant.is_active, _complete_variant()
+    )
+    picks = (
+        sa.select(VariantOptionValue.id)
+        .join(ProductOptionValue, ProductOptionValue.id == VariantOptionValue.value_id)
+        .join(ProductOption, ProductOption.id == VariantOptionValue.option_id)
+        .where(VariantOptionValue.variant_id == ProductVariant.id)
+        .correlate(ProductVariant)
+    )
+    for value_id in query.option_value:
+        match = match.where(picks.where(VariantOptionValue.value_id == value_id).exists())
+    for name, choices in (("colour", query.colour), ("size", query.size), ("length", query.length)):
+        if choices:
+            match = match.where(
+                picks.where(
+                    ProductOption.normalized_name == name,
+                    ProductOptionValue.normalized_value.in_(choices),
+                ).exists()
+            )
+    return match.correlate(Product).exists()
+
+
+def _discovery_rows(query: CatalogueQuery, now: datetime) -> sa.Select[tuple[UUID, str, str, str]]:
+    """Select public cards and apply indexed search, product filters and editorial ordering."""
+    stmt = sa.select(Product.id, Product.slug, Product.name, Product.short_description).where(
+        public_product_condition(now)
+    )
+    tags = (
+        sa.select(Tag.id)
+        .join(ProductTag, ProductTag.tag_id == Tag.id)
+        .where(ProductTag.product_id == Product.id)
+        .correlate(Product)
+    )
+    visible_tree = _walk(Category.parent_id.is_(None), public_only=True)
+    categories = (
+        sa.select(Category.id)
+        .join(ProductCategory, ProductCategory.category_id == Category.id)
+        .where(
+            ProductCategory.product_id == Product.id, Category.id.in_(sa.select(visible_tree.c.id))
+        )
+        .correlate(Product)
+    )
+    members = (
+        sa.select(CollectionProduct.position)
+        .join(Collection, Collection.id == CollectionProduct.collection_id)
+        .where(
+            CollectionProduct.product_id == Product.id,
+            public_collection_condition(now),
+            sa.or_(
+                CollectionProduct.visible_starts_at.is_(None),
+                CollectionProduct.visible_starts_at <= now,
+            ),
+            sa.or_(
+                CollectionProduct.visible_ends_at.is_(None), CollectionProduct.visible_ends_at > now
+            ),
+        )
+        .correlate(Product)
+    )
+    if query.q:
+        needle = sa.func.plainto_tsquery(sa.literal_column("'simple'::regconfig"), query.q)
+        stmt = stmt.where(
+            sa.or_(
+                search_vector(
+                    Product.name.expression,
+                    Product.short_description.expression,
+                    Product.description.expression,
+                ).bool_op("@@")(needle),
+                tags.where(search_vector(Tag.name.expression).bool_op("@@")(needle)).exists(),
+                categories.where(
+                    search_vector(Category.name.expression).bool_op("@@")(needle)
+                ).exists(),
+                members.where(
+                    search_vector(Collection.title.expression).bool_op("@@")(needle)
+                ).exists(),
+            )
+        )
+    if query.category:
+        seed = sa.select(Category.id).where(
+            Category.slug.in_(query.category), Category.id.in_(sa.select(visible_tree.c.id))
+        )
+        descendants = seed.cte("selected_categories", recursive=True)
+        descendants = descendants.union(
+            sa.select(Category.id)
+            .join(descendants, Category.parent_id == descendants.c.id)
+            .where(Category.is_active, Category.is_navigation_visible)
+        )
+        stmt = stmt.where(categories.where(Category.id.in_(sa.select(descendants.c.id))).exists())
+    if query.collection:
+        members = members.where(Collection.slug.in_(query.collection))
+        stmt = stmt.where(members.exists())
+    if query.tag:
+        stmt = stmt.where(tags.where(Tag.name.in_(query.tag)).exists())
+    if query.option_value or query.colour or query.size or query.length:
+        stmt = stmt.where(_variant_matches(query))
+    if query.season:
+        stmt = stmt.where(sa.func.lower(Product.season).in_(query.season))
+    flags = {
+        "new": Product.is_new,
+        "limited": Product.is_limited,
+        "exclusive": Product.is_exclusive,
+    }
+    for label in query.label:
+        stmt = stmt.where(flags[label])
+    published_event = (
+        sa.select(sa.func.max(AuditRecord.occurred_at))
+        .where(
+            AuditRecord.target_id == Product.id, AuditRecord.action == "catalogue.product_published"
+        )
+        .correlate(Product)
+        .scalar_subquery()
+    )
+    published_at = sa.func.greatest(published_event, Product.publish_starts_at)
+    if query.created_from is not None:
+        stmt = stmt.where(Product.created_at >= query.created_from)
+    if query.created_before is not None:
+        stmt = stmt.where(Product.created_at < query.created_before)
+    if query.published_from is not None:
+        stmt = stmt.where(published_at >= query.published_from)
+    if query.published_before is not None:
+        stmt = stmt.where(published_at < query.published_before)
+    if query.sort == "newest":
+        stmt = stmt.order_by(published_at.desc().nulls_last())
+    else:
+        rank = members.order_by(
+            Collection.homepage_position.asc().nulls_last(),
+            Collection.slug,
+            CollectionProduct.position,
+        ).limit(1)
+        if not query.collection:
+            rank = rank.where(Collection.homepage_position.is_not(None))
+        slot = rank.with_only_columns(Collection.homepage_position, maintain_column_froms=True)
+        stmt = stmt.order_by(
+            slot.scalar_subquery().asc().nulls_last(), rank.scalar_subquery().asc().nulls_last()
+        )
+    return stmt.order_by(Product.id)
+
+
+async def search_products(
+    uow: UnitOfWork, query: CatalogueQuery, now: datetime
+) -> product_schemas.CataloguePage[product_schemas.ProductSummary]:
+    """Count and page distinct public products without join-induced duplicates."""
+    stmt = _discovery_rows(query, now)
+    total = await uow.session.scalar(
+        sa.select(sa.func.count()).select_from(stmt.order_by(None).subquery())
+    )
+    rows = await uow.session.execute(
+        stmt.offset((query.page - 1) * query.page_size).limit(query.page_size)
+    )
+    return product_schemas.CataloguePage[product_schemas.ProductSummary](
+        items=tuple(
+            product_schemas.ProductSummary(id=key, slug=slug, name=name, short_description=summary)
+            for key, slug, name, summary in rows
+        ),
+        page=query.page,
+        page_size=query.page_size,
+        total=total or 0,
+    )
+
+
+async def storefront_product(
+    uow: UnitOfWork, slug: str, now: datetime
+) -> product_schemas.ProductDetail | product_schemas.CanonicalProduct:
+    """Resolve aliases only for visible products and expose active selections."""
+    resolved = await resolve_product_slug(uow, slug, public_at=now)
+    if resolved is None:
+        raise ProductNotFoundError()
+    row, alias = resolved
+    if alias:
+        return product_schemas.CanonicalProduct(slug=row.slug)
+    variants = await public_variant_views(uow, row.id, now)
+    usable = {s.value_id for variant in variants for s in variant.selections}
+    options = tuple(
+        o.model_copy(update={"values": tuple(v for v in o.values if v.id in usable)})
+        for o in await option_views(uow, row.id)
+    )
+    return product_schemas.ProductDetail(
+        id=row.id,
+        slug=row.slug,
+        name=row.name,
+        short_description=row.short_description,
+        description=row.description,
+        material=row.material,
+        care_instructions=row.care_instructions,
+        fit_notes=row.fit_notes,
+        options=options,
+        variants=variants,
     )
