@@ -16,9 +16,13 @@ from ekumidayomi.catalogue.model import (
     CollectionProduct,
     Product,
     ProductCategory,
+    ProductOption,
+    ProductOptionValue,
     ProductSlugAlias,
     ProductTag,
+    ProductVariant,
     Tag,
+    VariantOptionValue,
 )
 from ekumidayomi.core.settings import get_settings
 from ekumidayomi.db.base import Base
@@ -30,6 +34,10 @@ from ekumidayomi.users.model import User
 _REGISTERED_MODELS = (
     Category,
     Product,
+    ProductOption,
+    ProductOptionValue,
+    ProductVariant,
+    VariantOptionValue,
     ProductCategory,
     ProductSlugAlias,
     ProductTag,

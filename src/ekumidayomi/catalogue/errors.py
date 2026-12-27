@@ -197,3 +197,122 @@ class CollectionMemberNotFoundError(NotFoundError):
 
     code = "catalogue_collection_member_not_found"
     message = "Product membership was not found."
+
+
+class OptionNotFoundError(NotFoundError):
+    """Product option was not found."""
+
+    code = "catalogue_option_not_found"
+    message = "Product option was not found."
+
+
+class OptionValueNotFoundError(NotFoundError):
+    """Option value was not found."""
+
+    code = "catalogue_option_value_not_found"
+    message = "Option value was not found."
+
+
+class VariantNotFoundError(NotFoundError):
+    """Variant was not found."""
+
+    code = "catalogue_variant_not_found"
+    message = "Variant was not found."
+
+
+class OptionNameConflictError(ConflictError):
+    """Option name is already in use."""
+
+    code = "catalogue_option_name_conflict"
+    message = "Option name is already in use."
+
+
+class OptionValueConflictError(ConflictError):
+    """Option value is already in use."""
+
+    code = "catalogue_option_value_conflict"
+    message = "Option value is already in use."
+
+
+class SwatchInvalidError(ValidationError):
+    """Supply a six-digit hex colour."""
+
+    code = "catalogue_swatch_invalid"
+    message = "Supply a six-digit hex colour."
+
+
+class SkuInvalidError(ValidationError):
+    """Supply a valid SKU of 2 to 64 ASCII characters."""
+
+    code = "catalogue_sku_invalid"
+    message = "Supply a valid SKU of 2 to 64 ASCII characters."
+
+
+class SkuConflictError(ConflictError):
+    """SKU is already in use."""
+
+    code = "catalogue_sku_conflict"
+    message = "SKU is already in use."
+
+
+class VariantCombinationConflictError(ConflictError):
+    """This product already has that combination."""
+
+    code = "catalogue_variant_combination_conflict"
+    message = "This product already has that combination."
+
+
+class VariantSelectionInvalidError(ValidationError):
+    """Selections must belong to this product and option."""
+
+    code = "catalogue_variant_selection_invalid"
+    message = "Selections must belong to this product and option."
+
+
+class VariantSelectionIncompleteError(ValidationError):
+    """Select exactly one value for every option."""
+
+    code = "catalogue_variant_selection_incomplete"
+    message = "Select exactly one value for every option."
+
+
+class VariantLimitError(ValidationError):
+    """The configured catalogue size limit would be exceeded."""
+
+    code = "catalogue_variant_limit"
+    message = "The configured catalogue size limit would be exceeded."
+
+
+class VariantSkuReferencedError(ConflictError):
+    """An order already references this variant."""
+
+    code = "catalogue_variant_sku_referenced"
+    message = "An order already references this variant."
+
+
+class VariantOrderError(ValidationError):
+    """Supply the complete valid display order."""
+
+    code = "catalogue_variant_order"
+    message = "Supply the complete valid display order."
+
+
+class VariantVersionConflictError(ConflictError):
+    """The variant has changed. Reload before editing."""
+
+    code = "catalogue_variant_version_conflict"
+    message = "The variant has changed. Reload before editing."
+
+
+class PublishedVariantRequiredError(ConflictError):
+    """A published product requires an active complete variant."""
+
+    code = "catalogue_published_variant_required"
+    message = "A published product requires an active complete variant."
+
+
+class OptionStructureConflictError(ConflictError):
+    """Adding an option would invalidate existing variants."""
+
+    code = "catalogue_option_structure_conflict"
+    message = "Adding an option would invalidate existing variants."

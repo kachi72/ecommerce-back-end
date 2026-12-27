@@ -64,7 +64,7 @@ async def test_versioned_product_mutations(monkeypatch: pytest.MonkeyPatch) -> N
     uow.session.scalar = AsyncMock(return_value=False)
     with pytest.raises(errors.ProductNotReadyError) as failure:
         await service.publish_product(uow, actor, row.id, 3, correlation_id=cid)
-    assert failure.value.details == {"missing": ["primary_category"]}
+    assert failure.value.details == {"missing": ["primary_category", "variant"]}
     uow.session.scalar.return_value = True
     await service.publish_product(uow, actor, row.id, 3, correlation_id=cid)
     await service.unpublish_product(uow, actor, row.id, 4, correlation_id=cid)

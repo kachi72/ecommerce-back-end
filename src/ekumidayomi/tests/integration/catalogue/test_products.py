@@ -71,6 +71,13 @@ async def test_product_lifecycle(database_connection: AsyncConnection) -> None:
             schemas.ProductSchedule(expected_version=row.version, starts=start, ends=end),
             correlation_id=cid,
         )
+        await service.create_variant(
+            uow,
+            actor,
+            key,
+            schemas.VariantCreate(expected_version=row.version, sku="DAY-DEFAULT"),
+            correlation_id=cid,
+        )
         await service.publish_product(uow, actor, key, row.version, correlation_id=cid)
         assert await repository.resolve_product_slug(uow, "day", public_at=start) == (row, True)
         assert await repository.resolve_product_slug(uow, "day-dress", public_at=start) == (
@@ -123,6 +130,14 @@ async def test_concurrent_writers(database_connection: AsyncConnection, race: st
             categories=schemas.ProductCategories(primary=root.id),
         )
         row = await service.create_product(setup, actors[0], data, correlation_id="setup")
+        if race == "publish":
+            await service.create_variant(
+                setup,
+                actors[0],
+                row.id,
+                schemas.VariantCreate(expected_version=row.version, sku="RACE-DEFAULT"),
+                correlation_id="setup",
+            )
         key, version = row.id, row.version
         schema = await setup.session.scalar(sa.text("SELECT current_schema()"))
     assert isinstance(schema, str)

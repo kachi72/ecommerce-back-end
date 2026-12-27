@@ -1,6 +1,8 @@
 """Admin category mutations own the transaction and its audit evidence."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from hashlib import sha256
 from uuid import UUID, uuid4
 
 import sqlalchemy as sa
@@ -14,6 +16,7 @@ from ekumidayomi.catalogue import errors as pe
 from ekumidayomi.catalogue import events
 from ekumidayomi.catalogue import repository as repo
 from ekumidayomi.catalogue import schemas as ps
+from ekumidayomi.catalogue import variants as rules
 from ekumidayomi.catalogue.errors import (
     CategoryDepthExceededError,
     CategoryHierarchyError,
@@ -26,9 +29,14 @@ from ekumidayomi.catalogue.model import (
     Collection,
     CollectionProduct,
     Product,
+    ProductOption,
+    ProductOptionValue,
     ProductSlugAlias,
+    ProductVariant,
+    VariantOptionValue,
 )
 from ekumidayomi.catalogue.normalization import normalize_slug
+from ekumidayomi.catalogue.ports import VariantReferenceChecker
 from ekumidayomi.catalogue.schemas import (
     MAX_CATEGORY_DEPTH,
     CategoryCreate,
@@ -405,11 +413,16 @@ async def publish_product(
     primary_active = await uow.session.scalar(
         sa.select(repo.primary_is_active()).select_from(Product).where(Product.id == row.id)
     )
+    active_variant = await uow.session.scalar(
+        sa.select(repo.active_variant_exists()).select_from(Product).where(Product.id == row.id)
+    )
     readiness = assess_publication(
         name=row.name,
         short_description=row.short_description,
         description=row.description,
         primary_active=bool(primary_active),
+        require_variant=True,
+        active_variant=bool(active_variant),
     )
     if readiness.missing:
         raise pe.ProductNotReadyError(readiness.missing)
@@ -735,4 +748,368 @@ async def reorder_collection_products(
         events.CollectionProductsReorderedEvent(
             actor=admin, target_id=key, correlation_id=correlation_id
         ),
+    )
+
+
+async def _variant_write(
+    uow: UnitOfWork, actor: Actor, key: UUID, version: int
+) -> tuple[AuditActor, Product]:
+    """Authorize catalogue management, lock fresh product state and reject stale edits."""
+    await authorize(uow, actor, Permission.CATALOGUE_MANAGE, lock=True)
+    row = await repo.find_product(uow, key, lock=True)
+    if row is None:
+        raise pe.ProductNotFoundError()
+    if row.archived_at is not None:
+        raise pe.ProductArchivedError()
+    if type(version) is not int or version != row.version:
+        raise pe.ProductVersionConflictError()
+    await repo.lock_variant_matrix(uow, key)
+    return AuditActor(ActorKind.ADMINISTRATOR, actor.user_id), row
+
+
+async def _variant_finish(uow: UnitOfWork, product: Product, event: events.ProductEvent) -> None:
+    """Commit the product version with its mutation and audit evidence."""
+    product.version += 1
+    record_event(uow, event)
+    await uow.commit()
+
+
+async def _flush_variants(uow: UnitOfWork) -> None:
+    """Translate the global SKU uniqueness race even when different products are locked."""
+    try:
+        await uow.session.flush()
+    except IntegrityError as exc:
+        cause = exc.orig.__cause__ if exc.orig is not None else None
+        name = getattr(cause, "constraint_name", None)
+        await uow.rollback()
+        if name == "uq_catalogue_product_variants_sku":
+            raise pe.SkuConflictError() from exc
+        if name == "uq_catalogue_product_variants_product_id_combination_key":
+            raise pe.VariantCombinationConflictError() from exc
+        raise
+
+
+def _slot(ids: Sequence[UUID], supplied: tuple[UUID, ...]) -> dict[UUID, int]:
+    """Validate an exact permutation before changing any positions."""
+    if len(ids) != len(supplied) or set(ids) != set(supplied):
+        raise pe.VariantOrderError()
+    return {key: i for i, key in enumerate(supplied)}
+
+
+async def save_option(
+    uow: UnitOfWork,
+    actor: Actor,
+    key: UUID,
+    data: ps.OptionWrite,
+    *,
+    option_id: UUID | None = None,
+    correlation_id: str,
+) -> ProductOption:
+    """Append an option or rename an existing definition without changing its identity."""
+    admin, product = await _variant_write(uow, actor, key, data.expected_version)
+    options = await repo.ordered_options(uow, key)
+    normalized = rules.normalize_option_name(data.name)
+    if any(o.id != option_id and o.normalized_name == normalized for o in options):
+        raise pe.OptionNameConflictError()
+    if option_id is None:
+        if len(options) >= rules.MAX_OPTIONS_PER_PRODUCT:
+            raise pe.VariantLimitError()
+        if await repo.ordered_variants(uow, key):
+            raise pe.OptionStructureConflictError()
+        option = ProductOption(id=uuid4(), product_id=key, position=len(options))
+        uow.session.add(option)
+        event: type[events.ProductEvent] = events.OptionCreatedEvent
+    else:
+        existing = next((o for o in options if o.id == option_id), None)
+        if existing is None:
+            raise pe.OptionNotFoundError()
+        option = existing
+        event = events.OptionUpdatedEvent
+    option.name, option.normalized_name = data.name, normalized
+    await _variant_finish(
+        uow, product, event(actor=admin, target_id=key, correlation_id=correlation_id)
+    )
+    return option
+
+
+async def save_option_value(
+    uow: UnitOfWork,
+    actor: Actor,
+    key: UUID,
+    option_id: UUID,
+    data: ps.OptionValueWrite,
+    *,
+    value_id: UUID | None = None,
+    correlation_id: str,
+) -> ProductOptionValue:
+    """Create or replace a label and swatch within the selected option."""
+    admin, product = await _variant_write(uow, actor, key, data.expected_version)
+    if option_id not in {o.id for o in await repo.ordered_options(uow, key)}:
+        raise pe.OptionNotFoundError()
+    values = [v for v in await repo.ordered_values(uow, key) if v.option_id == option_id]
+    normalized = rules.normalize_option_value(data.value)
+    if any(v.id != value_id and v.normalized_value == normalized for v in values):
+        raise pe.OptionValueConflictError()
+    if value_id is None:
+        if len(values) >= rules.MAX_VALUES_PER_OPTION:
+            raise pe.VariantLimitError()
+        value = ProductOptionValue(
+            id=uuid4(), product_id=key, option_id=option_id, position=len(values)
+        )
+        uow.session.add(value)
+        event: type[events.ProductEvent] = events.OptionValueCreatedEvent
+    else:
+        existing = next((v for v in values if v.id == value_id), None)
+        if existing is None:
+            raise pe.OptionValueNotFoundError()
+        value = existing
+        event = events.OptionValueUpdatedEvent
+    value.value, value.normalized_value, value.swatch_hex = data.value, normalized, data.swatch_hex
+    await _variant_finish(
+        uow, product, event(actor=admin, target_id=key, correlation_id=correlation_id)
+    )
+    return value
+
+
+async def reorder_options(
+    uow: UnitOfWork,
+    actor: Actor,
+    key: UUID,
+    data: ps.CatalogueOrder,
+    *,
+    correlation_id: str,
+    option_id: UUID | None = None,
+) -> None:
+    """Reorder all options or all values belonging to the specified option."""
+    admin, product = await _variant_write(uow, actor, key, data.expected_version)
+    options = await repo.ordered_options(uow, key)
+    if option_id is None:
+        positions = _slot([o.id for o in options], data.ids)
+        for option in options:
+            option.position = positions[option.id]
+        event: type[events.ProductEvent] = events.OptionsReorderedEvent
+    else:
+        if option_id not in {o.id for o in options}:
+            raise pe.OptionNotFoundError()
+        values = [v for v in await repo.ordered_values(uow, key) if v.option_id == option_id]
+        positions = _slot([v.id for v in values], data.ids)
+        for value in values:
+            value.position = positions[value.id]
+        event = events.OptionValuesReorderedEvent
+    await _variant_finish(
+        uow, product, event(actor=admin, target_id=key, correlation_id=correlation_id)
+    )
+
+
+async def _insert_variant(
+    uow: UnitOfWork,
+    product: Product,
+    sku: str,
+    name: str | None,
+    active: bool,
+    position: int,
+    choices: tuple[rules.OptionSelection, ...],
+) -> ProductVariant:
+    """Flush the principal before staging its composite-FK selections."""
+    row = ProductVariant(
+        id=uuid4(),
+        product_id=product.id,
+        sku=sku,
+        name=name,
+        position=position,
+        is_active=active,
+        combination_key=rules.combination_key(choices),
+    )
+    uow.session.add(row)
+    await _flush_variants(uow)
+    uow.session.add_all(
+        [
+            VariantOptionValue(
+                product_id=product.id, variant_id=row.id, option_id=s.option_id, value_id=s.value_id
+            )
+            for s in choices
+        ]
+    )
+    return row
+
+
+async def create_variant(
+    uow: UnitOfWork, actor: Actor, key: UUID, data: ps.VariantCreate, *, correlation_id: str
+) -> ProductVariant:
+    """Validate a full product-owned selection and create one audited variant."""
+    admin, product = await _variant_write(uow, actor, key, data.expected_version)
+    options = await repo.ordered_options(uow, key)
+    values = {v.id: v.option_id for v in await repo.ordered_values(uow, key)}
+    choices = tuple(rules.OptionSelection(s.option_id, s.value_id) for s in data.selections)
+    if any(values.get(s.value_id) != s.option_id for s in choices):
+        raise pe.VariantSelectionInvalidError()
+    if len(choices) != len(options) or {s.option_id for s in choices} != {o.id for o in options}:
+        raise pe.VariantSelectionIncompleteError()
+    existing = await repo.ordered_variants(uow, key)
+    combination = rules.combination_key(choices)
+    if any(v.combination_key == combination for v in existing):
+        raise pe.VariantCombinationConflictError()
+    if len(existing) >= rules.MAX_VARIANTS_PER_PRODUCT:
+        raise pe.VariantLimitError()
+    row = await _insert_variant(
+        uow, product, data.sku, data.name, data.is_active, len(existing), choices
+    )
+    await _variant_finish(
+        uow,
+        product,
+        events.VariantCreatedEvent(actor=admin, target_id=row.id, correlation_id=correlation_id),
+    )
+    return row
+
+
+async def generate_variant_matrix(
+    uow: UnitOfWork, actor: Actor, key: UUID, data: ps.VariantMatrixInput, *, correlation_id: str
+) -> tuple[ProductVariant, ...]:
+    """Insert missing combinations atomically; a conflicting generated SKU aborts the batch."""
+    admin, product = await _variant_write(uow, actor, key, data.expected_version)
+    options = await repo.ordered_options(uow, key)
+    values = await repo.ordered_values(uow, key)
+    axes = tuple(
+        rules.OptionMatrixInput(o.id, tuple(v.id for v in values if v.option_id == o.id))
+        for o in options
+    )
+    existing = await repo.ordered_variants(uow, key)
+    keys = {v.combination_key for v in existing}
+    created: list[ProductVariant] = []
+    for index, ids in enumerate(rules.variant_matrix(axes), 1):
+        choices = tuple(
+            rules.OptionSelection(o.id, value) for o, value in zip(options, ids, strict=True)
+        )
+        if rules.combination_key(choices) in keys:
+            continue
+        position = len(existing) + len(created)
+        sku = rules.normalize_sku(f"{data.sku_prefix}-{index:03d}")
+        created.append(await _insert_variant(uow, product, sku, None, True, position, choices))
+    if created:
+        await _variant_finish(
+            uow,
+            product,
+            events.VariantMatrixGeneratedEvent(
+                actor=admin, target_id=key, correlation_id=correlation_id
+            ),
+        )
+    else:
+        await uow.commit()
+    return tuple(created)
+
+
+async def _variant_for_edit(
+    uow: UnitOfWork, key: UUID, variant_id: UUID, version: int
+) -> ProductVariant:
+    """Lock the variant shared with future snapshot writers and verify its owner and version."""
+    row = await uow.session.get(
+        ProductVariant, variant_id, with_for_update=True, populate_existing=True
+    )
+    if row is None or row.product_id != key:
+        raise pe.VariantNotFoundError()
+    if row.version != version:
+        raise pe.VariantVersionConflictError()
+    return row
+
+
+async def rename_variant(
+    uow: UnitOfWork,
+    actor: Actor,
+    key: UUID,
+    variant_id: UUID,
+    data: ps.VariantRename,
+    *,
+    correlation_id: str,
+) -> ProductVariant:
+    """Set or clear the variant-specific display name."""
+    admin, product = await _variant_write(uow, actor, key, data.expected_version)
+    row = await _variant_for_edit(uow, key, variant_id, data.variant_version)
+    row.name = data.name
+    row.version += 1
+    await _variant_finish(
+        uow,
+        product,
+        events.VariantUpdatedEvent(actor=admin, target_id=row.id, correlation_id=correlation_id),
+    )
+    return row
+
+
+async def change_variant_sku(
+    uow: UnitOfWork,
+    actor: Actor,
+    key: UUID,
+    variant_id: UUID,
+    data: ps.VariantSkuChange,
+    *,
+    checker: VariantReferenceChecker,
+    correlation_id: str,
+) -> ProductVariant:
+    """Allow a new SKU only before the first order reference and record fingerprint evidence."""
+    admin, product = await _variant_write(uow, actor, key, data.expected_version)
+    row = await _variant_for_edit(uow, key, variant_id, data.variant_version)
+    if row.sku == data.sku:
+        await uow.commit()
+        return row
+    if await checker.is_referenced_by_order(row.id):
+        raise pe.VariantSkuReferencedError()
+    event = events.VariantSkuChangedEvent(
+        actor=admin,
+        target_id=row.id,
+        correlation_id=correlation_id,
+        old_fingerprint=sha256(row.sku.encode()).hexdigest(),
+        new_fingerprint=sha256(data.sku.encode()).hexdigest(),
+    )
+    row.sku = data.sku
+    row.version += 1
+    await _flush_variants(uow)
+    await _variant_finish(uow, product, event)
+    return row
+
+
+async def set_variant_active(
+    uow: UnitOfWork,
+    actor: Actor,
+    key: UUID,
+    variant_id: UUID,
+    data: ps.VariantActivation,
+    *,
+    correlation_id: str,
+) -> ProductVariant:
+    """Keep at least one complete active variant on a published product."""
+    admin, product = await _variant_write(uow, actor, key, data.expected_version)
+    row = await _variant_for_edit(uow, key, variant_id, data.variant_version)
+    row.is_active = data.is_active
+    await _flush_variants(uow)
+    if (
+        not data.is_active
+        and product.status == ProductStatus.PUBLISHED
+        and not await uow.session.scalar(
+            sa.select(repo.active_variant_exists()).select_from(Product).where(Product.id == key)
+        )
+    ):
+        await uow.rollback()
+        raise pe.PublishedVariantRequiredError()
+    row.version += 1
+    event = events.VariantActivatedEvent if data.is_active else events.VariantDeactivatedEvent
+    await _variant_finish(
+        uow, product, event(actor=admin, target_id=row.id, correlation_id=correlation_id)
+    )
+    return row
+
+
+async def reorder_variants(
+    uow: UnitOfWork, actor: Actor, key: UUID, data: ps.CatalogueOrder, *, correlation_id: str
+) -> None:
+    """Reorder the complete variant set, incrementing versions for moved variants."""
+    admin, product = await _variant_write(uow, actor, key, data.expected_version)
+    rows = await repo.ordered_variants(uow, key)
+    positions = _slot([v.id for v in rows], data.ids)
+    for variant in rows:
+        if variant.position != positions[variant.id]:
+            variant.position = positions[variant.id]
+            variant.version += 1
+    await _variant_finish(
+        uow,
+        product,
+        events.VariantsReorderedEvent(actor=admin, target_id=key, correlation_id=correlation_id),
     )

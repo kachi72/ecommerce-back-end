@@ -20,6 +20,7 @@ from pydantic import (
 )
 
 from ekumidayomi.catalogue import errors as product_errors
+from ekumidayomi.catalogue import variants as rules
 from ekumidayomi.catalogue.errors import CollectionOrderError, CollectionWindowError
 from ekumidayomi.catalogue.model import Category
 from ekumidayomi.catalogue.normalization import normalize_label, normalize_slug
@@ -422,3 +423,111 @@ class CollectionView(CollectionSummary):
 
     description: ProductCopy | None
     product_ids: tuple[UUID, ...]
+
+
+type Sku = Annotated[str, AfterValidator(rules.normalize_sku)]
+type Text100 = Annotated[str, AfterValidator(lambda v: normalize_label(v, maximum=100))]
+type Swatch = Annotated[str | None, AfterValidator(rules.normalize_swatch)]
+
+
+class OptionWrite(Command):
+    """Create or rename an ordered option on a versioned product."""
+
+    expected_version: Version
+    name: Text80
+
+
+class OptionValueWrite(Command):
+    """Create or replace a value's label and optional colour swatch."""
+
+    expected_version: Version
+    value: Text100
+    swatch_hex: Swatch = None
+
+
+class OptionSelectionInput(Command):
+    """Identify a selected value within its option."""
+
+    option_id: UUID
+    value_id: UUID
+
+
+class VariantCreate(Command):
+    """Create a sellable configuration with a server-computed combination key."""
+
+    expected_version: Version
+    sku: Sku
+    selections: tuple[OptionSelectionInput, ...] = Field(default=(), max_length=4)
+    name: Text160 | None = None
+    is_active: StrictBool = True
+
+
+class VariantEdit(Command):
+    """Identify the product and variant versions observed by the admin."""
+
+    expected_version: Version
+    variant_version: Version
+
+
+class VariantRename(VariantEdit):
+    """Replace or clear the variant-specific display name."""
+
+    name: Text160 | None
+
+
+class VariantActivation(VariantEdit):
+    """Set variant availability for new catalogue selections."""
+
+    is_active: StrictBool
+
+
+class VariantSkuChange(VariantEdit):
+    """Request an audited change of the normalized SKU."""
+
+    sku: Sku
+
+
+class VariantMatrixInput(Command):
+    """Generate the missing combinations using deterministic candidate SKUs."""
+
+    expected_version: Version
+    sku_prefix: Text64
+
+
+class CatalogueOrder(Command):
+    """Supply all IDs in one sibling set in the requested display order."""
+
+    expected_version: Version
+    ids: tuple[UUID, ...]
+
+
+class OptionValueView(Command):
+    """Display one ordered choice and its optional swatch."""
+
+    id: UUID
+    value: str
+    swatch_hex: str | None
+
+
+class OptionView(Command):
+    """Group ordered values under their option."""
+
+    id: UUID
+    name: str
+    values: tuple[OptionValueView, ...]
+
+
+class VariantView(Command):
+    """Expose variant identity and ordered selections for catalogue screens."""
+
+    id: UUID
+    name: str | None
+    selections: tuple[OptionSelectionInput, ...]
+
+
+class AdminVariantView(VariantView):
+    """Add SKU, activation and concurrency data for admin edits."""
+
+    sku: str
+    version: Version
+    is_active: bool

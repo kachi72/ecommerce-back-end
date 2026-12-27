@@ -16,9 +16,13 @@ from ekumidayomi.catalogue.model import (
     CollectionProduct,
     Product,
     ProductCategory,
+    ProductOption,
+    ProductOptionValue,
     ProductSlugAlias,
     ProductTag,
+    ProductVariant,
     Tag,
+    VariantOptionValue,
 )
 from ekumidayomi.catalogue.types import CollectionStatus, ProductStatus
 from ekumidayomi.core.types import require_utc
@@ -151,6 +155,7 @@ def public_product_condition(at: datetime) -> ColumnElement[bool]:
         sa.or_(Product.publish_starts_at.is_(None), Product.publish_starts_at <= now),
         sa.or_(Product.publish_ends_at.is_(None), Product.publish_ends_at > now),
         primary_is_active(),
+        active_variant_exists(),
     )
 
 
@@ -328,4 +333,143 @@ async def public_collection_view(
         **summary.model_dump(),
         description=collection.description,
         product_ids=tuple(key for _, key in rows if key is not None),
+    )
+
+
+async def lock_variant_matrix(uow: UnitOfWork, product_id: UUID) -> None:
+    """Take a transaction advisory lock scoped to this product's option matrix."""
+    await uow.session.execute(
+        sa.select(
+            sa.func.pg_advisory_xact_lock(
+                sa.func.hashtextextended(sa.cast(f"catalogue.variant:{product_id}", sa.Text), 0)
+            )
+        )
+    )
+
+
+async def ordered_options(uow: UnitOfWork, key: UUID) -> tuple[ProductOption, ...]:
+    """Load this product's option definitions in display order."""
+    return tuple(
+        await uow.session.scalars(
+            sa.select(ProductOption)
+            .where(ProductOption.product_id == key)
+            .order_by(ProductOption.position)
+        )
+    )
+
+
+async def ordered_values(uow: UnitOfWork, key: UUID) -> tuple[ProductOptionValue, ...]:
+    """Load all product values grouped by option, then ordered by position."""
+    return tuple(
+        await uow.session.scalars(
+            sa.select(ProductOptionValue)
+            .where(ProductOptionValue.product_id == key)
+            .order_by(ProductOptionValue.option_id, ProductOptionValue.position)
+        )
+    )
+
+
+async def ordered_variants(uow: UnitOfWork, key: UUID) -> tuple[ProductVariant, ...]:
+    """Load all variants for administration, including inactive rows."""
+    return tuple(
+        await uow.session.scalars(
+            sa.select(ProductVariant)
+            .where(ProductVariant.product_id == key)
+            .order_by(ProductVariant.position)
+        )
+    )
+
+
+def _complete_variant() -> ColumnElement[bool]:
+    """Require one selection per product option; the composite FKs enforce ownership."""
+    required = (
+        sa.select(sa.func.count())
+        .select_from(ProductOption)
+        .where(ProductOption.product_id == ProductVariant.product_id)
+        .correlate(ProductVariant)
+        .scalar_subquery()
+    )
+    actual = (
+        sa.select(sa.func.count())
+        .select_from(VariantOptionValue)
+        .where(VariantOptionValue.variant_id == ProductVariant.id)
+        .correlate(ProductVariant)
+        .scalar_subquery()
+    )
+    return actual == required
+
+
+def active_variant_exists() -> ColumnElement[bool]:
+    """Correlate a product with an active, complete variant."""
+    return (
+        sa.select(ProductVariant.id)
+        .where(
+            ProductVariant.product_id == Product.id, ProductVariant.is_active, _complete_variant()
+        )
+        .correlate(Product)
+        .exists()
+    )
+
+
+async def option_views(uow: UnitOfWork, key: UUID) -> tuple[product_schemas.OptionView, ...]:
+    """Build ordered option/choice projections without ORM relationships."""
+    values = await ordered_values(uow, key)
+    return tuple(
+        product_schemas.OptionView(
+            id=o.id,
+            name=o.name,
+            values=tuple(
+                product_schemas.OptionValueView(id=v.id, value=v.value, swatch_hex=v.swatch_hex)
+                for v in values
+                if v.option_id == o.id
+            ),
+        )
+        for o in await ordered_options(uow, key)
+    )
+
+
+async def variant_views(
+    uow: UnitOfWork, key: UUID, *, public_at: datetime | None = None
+) -> tuple[product_schemas.AdminVariantView, ...]:
+    """Load ordered projections, restricting visibility when building a storefront result."""
+    links = (
+        sa.select(VariantOptionValue)
+        .join(ProductOption, ProductOption.id == VariantOptionValue.option_id)
+        .where(VariantOptionValue.product_id == key)
+        .order_by(ProductOption.position)
+    )
+    stmt = (
+        sa.select(ProductVariant)
+        .where(ProductVariant.product_id == key)
+        .order_by(ProductVariant.position)
+    )
+    if public_at is not None:
+        stmt = stmt.join(Product, Product.id == ProductVariant.product_id).where(
+            public_product_condition(public_at), ProductVariant.is_active, _complete_variant()
+        )
+    selections: dict[UUID, list[product_schemas.OptionSelectionInput]] = {}
+    for link in await uow.session.scalars(links):
+        selections.setdefault(link.variant_id, []).append(
+            product_schemas.OptionSelectionInput(option_id=link.option_id, value_id=link.value_id)
+        )
+    return tuple(
+        product_schemas.AdminVariantView(
+            id=v.id,
+            name=v.name,
+            sku=v.sku,
+            version=v.version,
+            is_active=v.is_active,
+            selections=tuple(selections.get(v.id, ())),
+        )
+        for v in await uow.session.scalars(stmt)
+    )
+
+
+async def public_variant_views(
+    uow: UnitOfWork, key: UUID, at: datetime
+) -> tuple[product_schemas.VariantView, ...]:
+    """Project public fields only after applying product and variant visibility."""
+    return tuple(
+        product_schemas.VariantView(id=v.id, name=v.name, selections=v.selections)
+        for v in await variant_views(uow, key, public_at=at)
     )
