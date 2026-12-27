@@ -47,6 +47,15 @@ async def test_collection_lifecycle(database_connection: AsyncConnection) -> Non
             await garment(uow, actor, slug, root.id) for slug in ("dress", "top", "draft")
         ]
         for product in (dress, top):
+            await service.create_variant(
+                uow,
+                actor,
+                product.id,
+                schemas.VariantCreate(
+                    expected_version=product.version, sku=f"{product.slug}-DEFAULT"
+                ),
+                correlation_id="setup",
+            )
             await service.publish_product(
                 uow, actor, product.id, product.version, correlation_id="setup"
             )

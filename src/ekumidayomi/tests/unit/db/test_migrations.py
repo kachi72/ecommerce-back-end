@@ -17,7 +17,7 @@ from ekumidayomi.users.model import User
 
 PROJECT_ROOT = Path(__file__).resolve().parents[5]
 ALEMBIC_CONFIG = PROJECT_ROOT / "alembic.ini"
-EXPECTED_HEAD = "012"
+EXPECTED_HEAD = "013"
 
 
 def get_script_directory() -> ScriptDirectory:
@@ -47,6 +47,7 @@ def test_platform_schema_revisions_form_one_linear_chain() -> None:
     categories = get_script_directory().get_revision("60237eda9373")
     products = get_script_directory().get_revision("f78445e50354")
     collections = get_script_directory().get_revision("012")
+    variants = get_script_directory().get_revision("013")
 
     assert baseline is not None
     assert baseline.down_revision is None
@@ -72,6 +73,8 @@ def test_platform_schema_revisions_form_one_linear_chain() -> None:
     assert products.down_revision == categories.revision
     assert collections is not None
     assert collections.down_revision == products.revision
+    assert variants is not None
+    assert variants.down_revision == collections.revision
 
 
 def test_migration_filenames_follow_revision_order() -> None:
@@ -110,6 +113,10 @@ def test_platform_models_are_registered_for_autogeneration() -> None:
         "catalogue_product_slug_aliases",
         "catalogue_product_tags",
         "catalogue_products",
+        "catalogue_product_options",
+        "catalogue_product_option_values",
+        "catalogue_product_variants",
+        "catalogue_variant_option_values",
         "catalogue_tags",
         "email_challenges",
         "external_identities",

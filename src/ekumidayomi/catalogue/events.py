@@ -234,3 +234,96 @@ class CollectionProductsReorderedEvent(CollectionEvent):
     """Audit the products reordered collection action."""
 
     action = "catalogue.collection_products_reordered"
+
+
+class VariantEvent(ProductEvent):
+    """Identify a variant mutation for audit storage."""
+
+    target_type: ClassVar[str] = "catalogue_variant"
+
+
+class OptionCreatedEvent(ProductEvent):
+    """Record the option created action."""
+
+    action = "catalogue.option_created"
+
+
+class OptionUpdatedEvent(ProductEvent):
+    """Record the option updated action."""
+
+    action = "catalogue.option_updated"
+
+
+class OptionsReorderedEvent(ProductEvent):
+    """Record the options reordered action."""
+
+    action = "catalogue.options_reordered"
+
+
+class OptionValueCreatedEvent(ProductEvent):
+    """Record the option value created action."""
+
+    action = "catalogue.option_value_created"
+
+
+class OptionValueUpdatedEvent(ProductEvent):
+    """Record the option value updated action."""
+
+    action = "catalogue.option_value_updated"
+
+
+class OptionValuesReorderedEvent(ProductEvent):
+    """Record the option values reordered action."""
+
+    action = "catalogue.option_values_reordered"
+
+
+class VariantCreatedEvent(VariantEvent):
+    """Record the variant created action."""
+
+    action = "catalogue.variant_created"
+
+
+class VariantUpdatedEvent(VariantEvent):
+    """Record the variant updated action."""
+
+    action = "catalogue.variant_updated"
+
+
+class VariantsReorderedEvent(ProductEvent):
+    """Record the variants reordered action."""
+
+    action = "catalogue.variants_reordered"
+
+
+class VariantActivatedEvent(VariantEvent):
+    """Record the variant activated action."""
+
+    action = "catalogue.variant_activated"
+
+
+class VariantDeactivatedEvent(VariantEvent):
+    """Record the variant deactivated action."""
+
+    action = "catalogue.variant_deactivated"
+
+
+class VariantMatrixGeneratedEvent(ProductEvent):
+    """Record the variant matrix generated action."""
+
+    action = "catalogue.variant_matrix_generated"
+
+
+@dataclass(frozen=True, kw_only=True)
+class VariantSkuChangedEvent(VariantEvent):
+    """Record fingerprints of the old and new normalized SKUs."""
+
+    action: ClassVar[str] = "catalogue.variant_sku_changed"
+    allowed_metadata_keys: ClassVar = frozenset({"old_fingerprint", "new_fingerprint"})
+    old_fingerprint: str
+    new_fingerprint: str
+
+    @property
+    def metadata(self) -> Mapping[str, object]:
+        """Expose only the two SKU fingerprints."""
+        return {"old_fingerprint": self.old_fingerprint, "new_fingerprint": self.new_fingerprint}

@@ -222,3 +222,105 @@ class CollectionProduct(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     position: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     visible_starts_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
     visible_ends_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+
+class ProductOption(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Define an ordered choice, such as size or colour, for one product."""
+
+    __tablename__ = "catalogue_product_options"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["product_id"], ["catalogue_products.id"], ondelete="CASCADE"),
+        sa.UniqueConstraint("product_id", "id"),
+        sa.UniqueConstraint("product_id", "normalized_name"),
+        sa.UniqueConstraint("product_id", "position", deferrable=True, initially="DEFERRED"),
+        sa.CheckConstraint("position >= 0", name="position_non_negative"),
+    )
+
+    product_id: Mapped[UUID] = mapped_column(sa.UUID(as_uuid=True), nullable=False)
+    name: Mapped[str] = mapped_column(sa.String(80), nullable=False)
+    normalized_name: Mapped[str] = mapped_column(sa.String(80), nullable=False)
+    position: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+
+
+class ProductOptionValue(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Store an ordered option value, such as Medium or Navy, with an optional colour swatch."""
+
+    __tablename__ = "catalogue_product_option_values"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["product_id", "option_id"],
+            ["catalogue_product_options.product_id", "catalogue_product_options.id"],
+            ondelete="CASCADE",
+        ),
+        sa.UniqueConstraint("product_id", "option_id", "id"),
+        sa.UniqueConstraint("option_id", "normalized_value"),
+        sa.UniqueConstraint("option_id", "position", deferrable=True, initially="DEFERRED"),
+        sa.CheckConstraint("position >= 0", name="position_non_negative"),
+        sa.CheckConstraint(
+            "swatch_hex IS NULL OR swatch_hex ~ '^#[0-9A-F]{6}$'",
+            name="swatch_hex_format",
+        ),
+    )
+
+    product_id: Mapped[UUID] = mapped_column(sa.UUID(as_uuid=True), nullable=False)
+    option_id: Mapped[UUID] = mapped_column(sa.UUID(as_uuid=True), nullable=False)
+    value: Mapped[str] = mapped_column(sa.String(100), nullable=False)
+    normalized_value: Mapped[str] = mapped_column(sa.String(100), nullable=False)
+    position: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    swatch_hex: Mapped[str | None] = mapped_column(sa.String(7))
+    swatch_media_id: Mapped[UUID | None] = mapped_column(sa.UUID(as_uuid=True))
+
+
+class ProductVariant(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Identify a sellable product configuration by its global SKU and per-product combination."""
+
+    __tablename__ = "catalogue_product_variants"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["product_id"], ["catalogue_products.id"], ondelete="RESTRICT"),
+        sa.UniqueConstraint("product_id", "id"),
+        sa.UniqueConstraint("sku"),
+        sa.UniqueConstraint("product_id", "combination_key"),
+        sa.UniqueConstraint("product_id", "position", deferrable=True, initially="DEFERRED"),
+        sa.CheckConstraint("position >= 0", name="position_non_negative"),
+        sa.CheckConstraint("version >= 1", name="version_positive"),
+        sa.Index(None, "product_id", "is_active", "position"),
+    )
+
+    product_id: Mapped[UUID] = mapped_column(sa.UUID(as_uuid=True), nullable=False)
+    sku: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    name: Mapped[str | None] = mapped_column(sa.String(160))
+    combination_key: Mapped[str] = mapped_column(sa.String(1400), nullable=False)
+    position: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    is_active: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=True, server_default=sa.true()
+    )
+    version: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=1, server_default="1")
+
+
+class VariantOptionValue(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Link a variant to one selected value for an option belonging to the same product."""
+
+    __tablename__ = "catalogue_variant_option_values"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["product_id", "variant_id"],
+            ["catalogue_product_variants.product_id", "catalogue_product_variants.id"],
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["product_id", "option_id", "value_id"],
+            [
+                "catalogue_product_option_values.product_id",
+                "catalogue_product_option_values.option_id",
+                "catalogue_product_option_values.id",
+            ],
+            ondelete="RESTRICT",
+        ),
+        sa.UniqueConstraint("variant_id", "option_id"),
+        sa.UniqueConstraint("variant_id", "value_id"),
+    )
+
+    product_id: Mapped[UUID] = mapped_column(sa.UUID(as_uuid=True), nullable=False)
+    variant_id: Mapped[UUID] = mapped_column(sa.UUID(as_uuid=True), nullable=False)
+    option_id: Mapped[UUID] = mapped_column(sa.UUID(as_uuid=True), nullable=False)
+    value_id: Mapped[UUID] = mapped_column(sa.UUID(as_uuid=True), nullable=False)
