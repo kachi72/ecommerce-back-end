@@ -7,11 +7,12 @@ from ekumidayomi.catalogue import schemas
 from ekumidayomi.catalogue.errors import ProductNotFoundError
 from ekumidayomi.catalogue.read_service import CatalogueReader
 from ekumidayomi.core.application import create_app
+from ekumidayomi.core.settings import Settings
 
 
-async def test_public_routes_and_alias() -> None:
+async def test_public_routes_and_alias(test_settings: Settings) -> None:
     """Mount five anonymous routes and preserve canonical redirects and cache limits."""
-    app = create_app()
+    app = create_app(test_settings)
     reader = Mock(spec=CatalogueReader)
     reader.budget = 12
     reader.categories = AsyncMock(return_value=())
@@ -30,7 +31,9 @@ async def test_public_routes_and_alias() -> None:
             "/products/{slug}",
         )
     }
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as client:
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
         for suffix in ("/categories", "/collections?homepage=true"):
             result = await client.get(root + suffix)
             assert result.status_code == 200 and result.json() == []

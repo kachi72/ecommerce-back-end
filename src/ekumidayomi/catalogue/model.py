@@ -335,7 +335,8 @@ for _table, _columns in (
 ):
     _table.append_constraint(
         sa.Index(
-            None,
+            # Revision 014 names the composite search index after its first text field.
+            "ix_catalogue_products_name" if _table.name == Product.__tablename__ else None,
             search_vector(*(_table.c[name] for name in _columns)),
             postgresql_using="gin",
         )

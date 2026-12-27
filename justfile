@@ -106,6 +106,10 @@ ci: lint format-check typecheck test migration-integrity docs-check
 containers-build:
     docker compose build app
 
+# Rebuild and replace the API container while local dependencies are running.
+containers-rebuild:
+    docker compose up --build --no-deps --force-recreate --wait --wait-timeout 120 -d app
+
 containers-up:
     docker compose up --build --wait --wait-timeout 120 -d
 
