@@ -200,3 +200,16 @@ If a secret is exposed, rotate it immediately and invalidate credentials or sess
 ## Deferred provider settings
 
 SMTP, payment, shipping, object-storage, and external analytics settings are intentionally absent from S0-003. Their owning sprints will add typed fields after each provider contract is approved. Do not invent or rely on undocumented environment-variable names before then.
+
+## Catalogue cache
+
+These integer settings load when the application constructs its settings object. Restart each application process after changing them. TTLs control Redis retention. Public HTTP freshness is bounded separately by the next visibility transition.
+
+| Environment variable | Default | Range | Effect |
+| --- | ---: | --- | --- |
+| `EKUMIDAYOMI_CATALOGUE__CATEGORY_TTL` | 60 | 1–86400 s | Category tree retention |
+| `EKUMIDAYOMI_CATALOGUE__COLLECTION_TTL` | 60 | 1–86400 s | Collection list and detail retention |
+| `EKUMIDAYOMI_CATALOGUE__LIST_TTL` | 60 | 1–86400 s | Product search page retention |
+| `EKUMIDAYOMI_CATALOGUE__DETAIL_TTL` | 60 | 1–86400 s | Product detail and alias retention |
+| `EKUMIDAYOMI_CATALOGUE__LEASE_MS` | 5000 | 100–30000 ms | Lifetime of a cache fill lease |
+| `EKUMIDAYOMI_CATALOGUE__WAIT_MS` | 2000 | 0–10000 ms | Maximum wait for another reader's fill |

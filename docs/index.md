@@ -16,6 +16,9 @@ operations
 authentication
 editorial-collections
 customer-catalogue
+catalogue
+catalogue-api
+adr/0002-catalogue-media-deferred
 runbooks/auth-email-delivery
 adr/0001-production-infrastructure
 ```

@@ -78,3 +78,7 @@ accepted.
 Collections are flat editorial groups. Admins choose each member's position and can schedule both the collection and individual memberships. A homepage slot features a collection at that position. Archiving releases the slot.
 
 Customer reads include a member only while its collection, membership and product are visible at the same instant. All windows include the start and exclude the end. Product visibility includes the primary category and its ancestors. Publishing a collection leaves each product's own lifecycle intact. Hero media, cache invalidation and HTTP routes are delivered in their respective sprints.
+
+## Catalogue
+
+The catalogue owns category trees, editorial collections, products, options, variant UUIDs and SKU reservations. Order references use the variant UUID. Domain schemas define public and admin responses. Services commit the aggregate, its mutation audit and its cache generation in PostgreSQL. Redis accelerates anonymous reads. See [Catalogue architecture](catalogue.md).
