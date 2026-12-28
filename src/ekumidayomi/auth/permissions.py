@@ -23,6 +23,7 @@ class Permission(StrEnum):
     USERS_MANAGE = "users_manage"
     AUDIT_READ = "audit_read"
     CATALOGUE_MANAGE = "catalogue_manage"
+    CATALOGUE_PUBLISH = "catalogue_publish"
 
 
 _PERMISSIONS = {

@@ -332,3 +332,28 @@ def test_profile_routes_use_the_profile_specific_rate_limit() -> None:
         calls = {dependency.call for dependency in route.dependant.dependencies}
         assert profile_rate_limit in calls
         assert identify_rate_limit not in calls
+
+
+def test_admin_catalogue_route_conventions() -> None:
+    """Check the registered schema namespace, status constants and versioned mount."""
+    from ekumidayomi.api.v1 import admin_catalogue
+
+    application = create_app(Settings(_env_file=None, check_dependencies_on_startup=False))
+    paths = application.openapi()["paths"]
+    assert "/api/v1/admin/catalogue/products/{product_id}/preview" in paths
+    source = Path(admin_catalogue.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    assert any(
+        isinstance(node, ast.ImportFrom)
+        and node.module == "ekumidayomi.catalogue"
+        and any(
+            alias.name == "schemas" and alias.asname == "catalogue_schemas" for alias in node.names
+        )
+        for node in tree.body
+    )
+    for fn in (node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)):
+        for decorator in fn.decorator_list:
+            if isinstance(decorator, ast.Call):
+                arg = next(kw.value for kw in decorator.keywords if kw.arg == "status_code")
+                assert isinstance(arg, ast.Attribute) and isinstance(arg.value, ast.Name)
+                assert arg.value.id == "status" and arg.attr.startswith("HTTP_")

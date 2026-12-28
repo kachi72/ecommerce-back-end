@@ -178,11 +178,15 @@ class CollectionOrderError(ValidationError):
     message = "The requested placement or order is invalid."
 
 
-class CollectionNotReadyError(ConflictError):
-    """Publication requires a currently visible product."""
+class CollectionNotReadyError(ValidationError):
+    """Identify the publication requirement for an empty or hidden collection."""
 
     code = "catalogue_collection_not_ready"
     message = "Publication requires a currently visible product."
+
+    def __init__(self) -> None:
+        """Expose a stable requirement identifier to the editor."""
+        super().__init__(details={"missing": ("visible_product",)})
 
 
 class CollectionVersionConflictError(ConflictError):

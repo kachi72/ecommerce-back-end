@@ -93,6 +93,7 @@ async def test_product_lifecycle(database_connection: AsyncConnection) -> None:
         assert row.publish_starts_at is row.publish_ends_at is None
         assert await repository.resolve_product_slug(uow, "day") == (row, True)
         view = await repository.product_admin_view(uow, row)
+        assert view.categories is not None
         assert view.tags.labels == ("Linen",) and view.categories.ordered() == (child.id, root.id)
         actions = set(await uow.session.scalars(sa.select(AuditRecord.action)))
         assert {

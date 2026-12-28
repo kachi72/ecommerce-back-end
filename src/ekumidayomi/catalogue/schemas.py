@@ -309,7 +309,9 @@ class ProductAdminView(ProductContent):
     slug: ProductSlug
     status: ProductStatus
     version: Version
-    categories: ProductCategories
+    categories: ProductCategories | None
+    short_description: str
+    description: str
     tags: ProductTags
     publish_starts_at: datetime | None
     publish_ends_at: datetime | None
@@ -594,3 +596,126 @@ class CanonicalProduct(Command):
     """Carry the destination for a historical product slug."""
 
     slug: ProductSlug
+
+
+class ObservedVersion(Command):
+    """Identify the version the editor saw."""
+
+    expected_version: Version
+
+
+class CategoryActivation(ObservedVersion):
+    """Change a category's active flag."""
+
+    is_active: StrictBool
+
+
+class SlugChange(ObservedVersion):
+    """Reserve a new canonical product slug."""
+
+    slug: ProductSlug
+
+
+class CategoryAssignment(ObservedVersion):
+    """Replace the complete set of assigned categories."""
+
+    categories: ProductCategories
+
+
+class TagAssignment(ObservedVersion):
+    """Replace the complete set of normalized tags."""
+
+    tags: ProductTags
+
+
+class HomepageOrder(Command):
+    """Order the current featured collections with their observed versions."""
+
+    placements: tuple[FeaturedCollectionVersion, ...]
+
+
+class DuplicateProduct(ObservedVersion):
+    """Select the merchandising data to copy into a fresh draft."""
+
+    name: Text180
+    slug: ProductSlug
+    copy_categories: StrictBool = False
+    copy_tags: StrictBool = False
+    copy_content: StrictBool = False
+    copy_options: StrictBool = False
+
+
+class ResourceId(Command):
+    """Identify the affected resource."""
+
+    id: UUID
+
+
+class PublishedResource(ResourceId):
+    """Return the version that passed every publication requirement."""
+
+    version: Version
+    missing: tuple[str, ...]
+
+
+class ProductPreview(Command):
+    """Pair storefront-shaped content with the private lifecycle state."""
+
+    product: ProductDetail
+    status: ProductStatus
+    version: Version
+    publish_starts_at: datetime | None
+    publish_ends_at: datetime | None
+
+
+class AdminSearch(Command):
+    """Filter a bounded private page by exact resource identifiers."""
+
+    page: int = Field(default=1, ge=1, le=10000)
+    page_size: int = Field(default=24, ge=1, le=100)
+    id: UUID | None = None
+    slug: ProductSlug | None = None
+
+
+class AdminProductSearch(AdminSearch):
+    """Allow exact, normalized SKU lookup on the product list."""
+
+    sku: Sku | None = None
+
+
+class AdminRow(ResourceId):
+    """Expose list identity and the current optimistic edit token."""
+
+    name: str
+    slug: str
+    version: Version
+    state: str
+
+
+class ProductEditor(Command):
+    """Load editable merchandising data, choices and all variants."""
+
+    product: ProductAdminView
+    options: tuple[OptionView, ...]
+    variants: tuple[AdminVariantView, ...]
+
+
+class AdminMember(Command):
+    """Identify an editable membership and its visibility window."""
+
+    id: UUID
+    product_id: UUID
+    position: Position
+    visible_starts_at: datetime | None
+    visible_ends_at: datetime | None
+
+
+class CollectionEditor(CollectionSummary):
+    """Load editorial fields, lifecycle and all ordered memberships."""
+
+    description: str | None
+    status: str
+    version: Version
+    publish_starts_at: datetime | None
+    publish_ends_at: datetime | None
+    members: tuple[AdminMember, ...]

@@ -12,6 +12,7 @@ from ekumidayomi.api.errors import register_error_handlers
 from ekumidayomi.api.health import router as health_router
 from ekumidayomi.api.middleware import RequestObservabilityMiddleware
 from ekumidayomi.api.v1.router import router as api_v1_router
+from ekumidayomi.catalogue.dependencies import get_variant_reference_checker
 from ekumidayomi.core.logging import configure_logging
 from ekumidayomi.core.observability import NoOpMetrics, NoOpTracer
 from ekumidayomi.core.redis import (
@@ -68,6 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     application.state.settings = resolved_settings
+    application.state.variant_reference_checker = get_variant_reference_checker()
     application.state.metrics = metrics
     application.state.tracer = tracer
     register_error_handlers(application)
