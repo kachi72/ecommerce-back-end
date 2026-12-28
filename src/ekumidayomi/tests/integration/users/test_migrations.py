@@ -21,6 +21,14 @@ def assert_revision_round_trip(connection: sa.Connection) -> None:
     with Operations.context(context):
         for revision in revisions:
             revision.module.upgrade()
+        assert tuple(
+            connection.execute(
+                sa.text(
+                    "SELECT id, taxonomy_generation, collection_generation, product_generation "
+                    "FROM catalogue_cache_state"
+                )
+            ).one()
+        ) == (1, 1, 1, 1)
         inspector = sa.inspect(connection)
         assert "users" in inspector.get_table_names(), "S2-001 users migration is missing."
         constraints = inspector.get_unique_constraints("users")

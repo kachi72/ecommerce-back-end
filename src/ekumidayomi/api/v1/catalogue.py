@@ -7,6 +7,7 @@ from redis.asyncio import Redis
 from ekumidayomi.cache.client import CacheClient
 from ekumidayomi.catalogue import schemas as catalogue_schemas
 from ekumidayomi.catalogue.read_service import CatalogueReader
+from ekumidayomi.core.observability import Metrics
 from ekumidayomi.core.settings import Settings
 from ekumidayomi.db.dependencies import get_redis, get_unit_of_work
 from ekumidayomi.db.uow import UnitOfWork
@@ -22,7 +23,11 @@ async def get_reader(
     """Wrap the application-owned Redis connection and bind the request UoW."""
     settings = cast(Settings, request.app.state.settings)
     return await CatalogueReader.open(
-        uow, CacheClient[object](redis, fail_open=True), settings.app_env.value
+        uow,
+        CacheClient[object](redis, fail_open=True),
+        settings.app_env.value,
+        settings=settings.catalogue,
+        metrics=cast(Metrics, request.app.state.metrics),
     )
 
 

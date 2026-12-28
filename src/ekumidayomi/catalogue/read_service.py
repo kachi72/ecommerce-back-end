@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 import sqlalchemy as sa
@@ -10,8 +10,16 @@ from pydantic import TypeAdapter
 from ekumidayomi.cache.client import CacheClient
 from ekumidayomi.catalogue import repository as repo
 from ekumidayomi.catalogue import schemas
-from ekumidayomi.catalogue.cache import cached, catalogue_key, visibility_state
+from ekumidayomi.catalogue.cache import (
+    CatalogueGeneration,
+    Scope,
+    cached,
+    catalogue_key,
+    visibility_state,
+)
 from ekumidayomi.catalogue.errors import CollectionNotFoundError
+from ekumidayomi.catalogue.settings import CatalogueSettings
+from ekumidayomi.core.observability import Metrics, NoOpMetrics
 from ekumidayomi.core.types import utc_now
 from ekumidayomi.db.uow import UnitOfWork
 
@@ -24,8 +32,12 @@ class CatalogueReader:
     cache: CacheClient[object]
     environment: str
     now: datetime
-    state: str
+    generation: CatalogueGeneration
+    previous_transition: datetime | None
     next_transition: datetime | None
+
+    settings: CatalogueSettings = field(default_factory=CatalogueSettings)
+    metrics: Metrics = field(default_factory=NoOpMetrics)
 
     @property
     def budget(self) -> int:
@@ -37,26 +49,52 @@ class CatalogueReader:
 
     @classmethod
     async def open(
-        cls, uow: UnitOfWork, cache: CacheClient[object], environment: str
+        cls,
+        uow: UnitOfWork,
+        cache: CacheClient[object],
+        environment: str,
+        *,
+        settings: CatalogueSettings | None = None,
+        metrics: Metrics | None = None,
     ) -> CatalogueReader:
         """Set isolation before the first query and capture its clock once."""
         await uow.session.execute(
             sa.text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         )
         now = utc_now()
-        state, next_transition = await visibility_state(uow, now)
-        return cls(uow, cache, environment, now, state, next_transition)
+        generation, previous, following = await visibility_state(uow, now)
+        return cls(
+            uow,
+            cache,
+            environment,
+            now,
+            generation,
+            previous,
+            following,
+            settings if settings is not None else CatalogueSettings(),
+            metrics if metrics is not None else NoOpMetrics(),
+        )
 
     async def _read[T](
         self,
-        scope: str,
+        scope: Scope,
         request: object,
         adapter: TypeAdapter[T],
         loader: Callable[[], Awaitable[T]],
     ) -> T:
         """Read or populate the public projection under its scoped key."""
-        key = catalogue_key(self.environment, scope, request, self.state)
-        return await cached(self.cache, key, adapter, loader)
+        key = catalogue_key(
+            self.environment, scope, request, self.generation.token(scope, self.previous_transition)
+        )
+        return await cached(
+            self.cache,
+            key,
+            adapter,
+            loader,
+            scope=scope,
+            settings=self.settings,
+            metrics=self.metrics,
+        )
 
     async def categories(self) -> tuple[schemas.CategoryNode, ...]:
         """Return the visible navigation hierarchy."""

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import secrets
 from collections.abc import Awaitable, Callable
-from typing import TypeVar, cast
+from typing import Literal, TypeVar, cast
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError, WatchError
@@ -19,6 +19,15 @@ _MAX_INVALIDATION_KEYS = 100
 _MAX_LEASE_MS = 30_000
 _MAX_WAIT_MS = 10_000
 _POLL_INTERVAL_SECONDS = 0.025
+
+
+type CacheOutcome = Literal["hit", "miss", "load", "fail_open", "corrupt"]
+type Observer = Callable[[CacheOutcome], None]
+
+
+def _ignore_outcome(outcome: CacheOutcome) -> None:
+    """Allow callers to use the cache without a metrics adapter."""
+    return None
 
 
 class CacheUnavailableError(RuntimeError):
@@ -95,6 +104,7 @@ class CacheClient[T]:
         ttl_seconds: int,
         lease_ms: int = 5_000,
         wait_ms: int = 2_000,
+        observe: Observer = _ignore_outcome,
     ) -> T:
         """Load once per live lease, then let bounded waiters read the cache."""
 
@@ -104,15 +114,19 @@ class CacheClient[T]:
         _validate_milliseconds("lease_ms", lease_ms, minimum=100, maximum=_MAX_LEASE_MS)
         _validate_milliseconds("wait_ms", wait_ms, minimum=0, maximum=_MAX_WAIT_MS)
 
-        available, cached = await self._read(key)
+        available, cached = await self._read(key, observe)
         if cached is not None:
+            observe("hit")
             return cached
+        observe("miss")
         if not available:
+            observe("fail_open")
             return await loader()
 
         token = secrets.token_urlsafe(24)
         acquired = await self._acquire_lock(key.lock_key(), token, lease_ms)
         if acquired is None:
+            observe("fail_open")
             return await loader()
         if acquired:
             try:
@@ -127,17 +141,21 @@ class CacheClient[T]:
         while loop.time() < deadline:
             remaining = deadline - loop.time()
             await asyncio.sleep(min(_POLL_INTERVAL_SECONDS, remaining))
-            available, cached = await self._read(key)
+            available, cached = await self._read(key, observe)
             if cached is not None:
+                observe("hit")
                 return cached
             if not available:
+                observe("fail_open")
                 return await loader()
 
         value = await loader()
         await self.set(key, value, ttl_seconds=ttl_seconds)
         return value
 
-    async def _read(self, key: CacheKey) -> tuple[bool, T | None]:
+    async def _read(
+        self, key: CacheKey, observe: Observer = _ignore_outcome
+    ) -> tuple[bool, T | None]:
         rendered = key.render()
         try:
             async with asyncio.timeout(self._operation_timeout_seconds):
@@ -151,6 +169,7 @@ class CacheClient[T]:
         try:
             return True, cast(T, self._codec.decode(encoded))
         except CacheDecodeError:
+            observe("corrupt")
             await self._delete_corrupt(rendered)
             return True, None
 

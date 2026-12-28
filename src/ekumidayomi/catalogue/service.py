@@ -17,6 +17,7 @@ from ekumidayomi.catalogue import events
 from ekumidayomi.catalogue import repository as repo
 from ekumidayomi.catalogue import schemas as ps
 from ekumidayomi.catalogue import variants as rules
+from ekumidayomi.catalogue.cache import bump
 from ekumidayomi.catalogue.errors import (
     CategoryDepthExceededError,
     CategoryHierarchyError,
@@ -118,6 +119,7 @@ async def create_category(
             actor=audit_actor, target_id=row.id, correlation_id=correlation_id
         ),
     )
+    await bump(uow, "taxonomy")
     await _commit(uow)
     return row
 
@@ -144,6 +146,7 @@ async def update_category(
                 changed_fields=changed,
             ),
         )
+        await bump(uow, "taxonomy")
     await _commit(uow)
     return row
 
@@ -171,6 +174,7 @@ async def move_category(
         )
         row.parent_id, row.position = data.parent_id, data.position
         row.version += 1
+        await bump(uow, "taxonomy")
     await _commit(uow)
     return row
 
@@ -187,10 +191,12 @@ async def reorder_categories(
         raise CategoryHierarchyError()
     for entry in data.siblings:
         _check_version(rows[entry.id], entry.expected_version)
+    moved = False
     for position, entry in enumerate(data.siblings):
         row = rows[entry.id]
         if row.position != position:
             row.position = position
+            moved = True
             row.version += 1
             record_event(
                 uow,
@@ -198,6 +204,8 @@ async def reorder_categories(
                     actor=audit_actor, target_id=row.id, correlation_id=correlation_id
                 ),
             )
+    if moved:
+        await bump(uow, "taxonomy")
     await _commit(uow)
 
 
@@ -221,6 +229,7 @@ async def set_category_active(
         row.version += 1
         event = events.CategoryActivatedEvent if is_active else events.CategoryDeactivatedEvent
         record_event(uow, event(actor=audit_actor, target_id=row.id, correlation_id=correlation_id))
+        await bump(uow, "taxonomy")
     await _commit(uow)
     return row
 
@@ -297,6 +306,7 @@ async def _finish_product(
     """Advance the version and commit the mutation together with its audit record."""
     row.version += 1
     record_event(uow, event(actor=actor, target_id=row.id, correlation_id=correlation_id))
+    await bump(uow, "products")
     await uow.commit()
     return row
 
@@ -318,6 +328,7 @@ async def create_product(
             actor=audit_actor, target_id=row.id, correlation_id=correlation_id
         ),
     )
+    await bump(uow, "products")
     await uow.commit()
     return row
 
@@ -494,6 +505,7 @@ async def _finish_collection(
     """Increment the aggregate version and commit the mutation with its audit record."""
     row.version += 1
     record_event(uow, event)
+    await bump(uow, "collections")
     await uow.commit()
     return row
 
@@ -511,6 +523,7 @@ async def create_collection(
         uow,
         events.CollectionCreatedEvent(actor=admin, target_id=key, correlation_id=correlation_id),
     )
+    await bump(uow, "collections")
     await uow.commit()
     return row
 
@@ -637,10 +650,12 @@ async def reorder_homepage(
         raise pe.CollectionOrderError()
     if any(item.expected_version != rows[item.id].version for item in placements):
         raise pe.CollectionVersionConflictError()
+    moved = False
     for position, item in enumerate(placements):
         row = rows[item.id]
         if row.homepage_position != position:
             row.homepage_position = position
+            moved = True
             row.version += 1
             record_event(
                 uow,
@@ -648,6 +663,8 @@ async def reorder_homepage(
                     actor=admin, target_id=row.id, correlation_id=correlation_id
                 ),
             )
+    if moved:
+        await bump(uow, "collections")
     await uow.commit()
 
 
@@ -771,6 +788,7 @@ async def _variant_finish(uow: UnitOfWork, product: Product, event: events.Produ
     """Commit the product version with its mutation and audit evidence."""
     product.version += 1
     record_event(uow, event)
+    await bump(uow, "products")
     await uow.commit()
 
 
@@ -1183,5 +1201,6 @@ async def duplicate_product(
             correlation_id=correlation_id,
         ),
     )
+    await bump(uow, "products")
     await uow.commit()
     return target

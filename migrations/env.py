@@ -11,6 +11,7 @@ from ekumidayomi.audit.model import AuditRecord
 from ekumidayomi.auth.challenge_model import EmailChallenge, PasswordCredential
 from ekumidayomi.auth.model import AuthSession, ExternalIdentity
 from ekumidayomi.catalogue.model import (
+    CatalogueCacheState,
     Category,
     Collection,
     CollectionProduct,
@@ -32,6 +33,7 @@ from ekumidayomi.users.address import Address
 from ekumidayomi.users.model import User
 
 _REGISTERED_MODELS = (
+    CatalogueCacheState,
     Category,
     Product,
     ProductOption,

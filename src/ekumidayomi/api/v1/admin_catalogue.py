@@ -2,12 +2,16 @@ from typing import Annotated, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
+from redis.asyncio import Redis
 
 from ekumidayomi.api.v1.auth import CurrentActor, Uow
 from ekumidayomi.api.v1.registration import Config
+from ekumidayomi.cache.client import CacheClient
 from ekumidayomi.catalogue import admin_service
 from ekumidayomi.catalogue import schemas as catalogue_schemas
+from ekumidayomi.catalogue.cache import CatalogueCleanup
 from ekumidayomi.catalogue.ports import VariantReferenceChecker
+from ekumidayomi.core.settings import Settings
 
 router = APIRouter(prefix="/admin/catalogue", tags=["admin-catalogue"])
 
@@ -16,6 +20,12 @@ def get_admin_context(
     request: Request, response: Response, uow: Uow, actor: CurrentActor, config: Config
 ) -> admin_service.AdminContext:
     """Share the same request-scoped UoW as session resolution."""
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        redis = cast(Redis, request.app.state.redis)
+        settings = cast(Settings, request.app.state.settings)
+        uow.session.info["catalogue_cleanup"] = CatalogueCleanup(
+            CacheClient[object](redis, fail_open=True), settings.app_env.value
+        )
     response.headers["Cache-Control"] = "private, no-store"
     return admin_service.AdminContext(
         uow,

@@ -8,6 +8,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from ekumidayomi.cache.client import CacheClient
 from ekumidayomi.catalogue import read_service, repository, schemas
+from ekumidayomi.catalogue.cache import CatalogueGeneration
 from ekumidayomi.core.types import utc_now
 from ekumidayomi.db.uow import UnitOfWork
 
@@ -29,7 +30,11 @@ async def test_cached_projection(fake_redis: Redis, offline: bool) -> None:
     query = schemas.CatalogueQuery()
     with (
         patch.object(read_service, "utc_now", return_value=now) as clock,
-        patch.object(read_service, "visibility_state", new=AsyncMock(return_value=("1:-", None))),
+        patch.object(
+            read_service,
+            "visibility_state",
+            new=AsyncMock(return_value=(CatalogueGeneration(1, 1, 1), None, None)),
+        ),
         patch.object(repository, "search_products", new=AsyncMock(return_value=page)) as load,
     ):
         reader = await read_service.CatalogueReader.open(uow, CacheClient[object](redis), "test")
@@ -52,7 +57,13 @@ def test_slow_read_reduces_remaining_http_cache_lifetime() -> None:
     now = utc_now()
     boundary = now + timedelta(seconds=12)
     reader = read_service.CatalogueReader(
-        Mock(spec=UnitOfWork), Mock(spec=CacheClient), "test", now, "1:-", boundary
+        Mock(spec=UnitOfWork),
+        Mock(spec=CacheClient),
+        "test",
+        now,
+        CatalogueGeneration(1, 1, 1),
+        None,
+        boundary,
     )
     with patch.object(read_service, "utc_now", side_effect=[now + timedelta(seconds=5), boundary]):
         assert reader.budget == 7

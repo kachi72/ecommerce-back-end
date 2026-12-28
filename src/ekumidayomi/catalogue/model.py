@@ -341,3 +341,20 @@ for _table, _columns in (
             postgresql_using="gin",
         )
     )
+
+
+class CatalogueCacheState(TimestampMixin, Base):
+    """Store the committed versions of public catalogue projections."""
+
+    __tablename__ = "catalogue_cache_state"
+    __table_args__ = (
+        sa.CheckConstraint("id = 1", name="singleton_id"),
+        sa.CheckConstraint("taxonomy_generation >= 1", name="taxonomy_generation_positive"),
+        sa.CheckConstraint("collection_generation >= 1", name="collection_generation_positive"),
+        sa.CheckConstraint("product_generation >= 1", name="product_generation_positive"),
+    )
+
+    id: Mapped[int] = mapped_column(sa.SmallInteger, primary_key=True, autoincrement=False)
+    taxonomy_generation: Mapped[int] = mapped_column(sa.BigInteger, server_default="1")
+    collection_generation: Mapped[int] = mapped_column(sa.BigInteger, server_default="1")
+    product_generation: Mapped[int] = mapped_column(sa.BigInteger, server_default="1")
