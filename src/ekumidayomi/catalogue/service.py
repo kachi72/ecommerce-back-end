@@ -1113,3 +1113,75 @@ async def reorder_variants(
         product,
         events.VariantsReorderedEvent(actor=admin, target_id=key, correlation_id=correlation_id),
     )
+
+
+async def duplicate_product(
+    uow: UnitOfWork,
+    actor: Actor,
+    key: UUID,
+    data: ps.DuplicateProduct,
+    *,
+    recent_seconds: int,
+    correlation_id: str,
+) -> Product:
+    """Clone selected draft content and give every new definition its own identity."""
+    await authorize(
+        uow, actor, Permission.CATALOGUE_MANAGE, recent_seconds=recent_seconds, lock=True
+    )
+    admin, source = await _editable(uow, actor, key, data.expected_version)
+    await _reserve_slug(uow, data.slug)
+    await repo.lock_variant_matrix(uow, key)
+    view = await repo.product_admin_view(uow, source)
+    copy = (
+        {
+            field: getattr(source, field)
+            for field in ps.ProductContent.model_fields
+            if field != "name"
+        }
+        if data.copy_content
+        else {"short_description": "", "description": ""}
+    )
+    target = Product(id=uuid4(), name=data.name, slug=data.slug, **copy)
+    uow.session.add(target)
+    await uow.session.flush()
+    if data.copy_categories and view.categories is not None:
+        await _assign_categories(uow, target.id, view.categories)
+    if data.copy_tags:
+        await repo.replace_tags(uow, target.id, view.tags.labels)
+    if data.copy_options:
+        ids: dict[UUID, UUID] = {}
+        for option in await repo.ordered_options(uow, key):
+            ids[option.id] = uuid4()
+            uow.session.add(
+                ProductOption(
+                    id=ids[option.id],
+                    product_id=target.id,
+                    position=option.position,
+                    name=option.name,
+                    normalized_name=option.normalized_name,
+                )
+            )
+        await uow.session.flush()
+        for value in await repo.ordered_values(uow, key):
+            uow.session.add(
+                ProductOptionValue(
+                    id=uuid4(),
+                    product_id=target.id,
+                    option_id=ids[value.option_id],
+                    value=value.value,
+                    normalized_value=value.normalized_value,
+                    position=value.position,
+                    swatch_hex=value.swatch_hex,
+                )
+            )
+    record_event(
+        uow,
+        events.ProductDuplicatedEvent(
+            actor=admin,
+            target_id=target.id,
+            source_product_id=key,
+            correlation_id=correlation_id,
+        ),
+    )
+    await uow.commit()
+    return target

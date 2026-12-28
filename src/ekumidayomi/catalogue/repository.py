@@ -233,7 +233,11 @@ async def product_admin_view(uow: UnitOfWork, product: Product) -> product_schem
         archived_at=product.archived_at,
         publish_starts_at=product.publish_starts_at,
         publish_ends_at=product.publish_ends_at,
-        categories=product_schemas.ProductCategories(primary=ids[0], secondary=tuple(ids[1:])),
+        categories=(
+            product_schemas.ProductCategories(primary=ids[0], secondary=tuple(ids[1:]))
+            if ids
+            else None
+        ),
         tags=product_schemas.ProductTags(labels=tuple(labels)),
     )
 

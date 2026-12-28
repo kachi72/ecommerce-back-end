@@ -327,3 +327,17 @@ class VariantSkuChangedEvent(VariantEvent):
     def metadata(self) -> Mapping[str, object]:
         """Expose only the two SKU fingerprints."""
         return {"old_fingerprint": self.old_fingerprint, "new_fingerprint": self.new_fingerprint}
+
+
+@dataclass(frozen=True, kw_only=True)
+class ProductDuplicatedEvent(ProductEvent):
+    """Record the source and destination of a draft duplication."""
+
+    action: ClassVar[str] = "catalogue.product_duplicated"
+    allowed_metadata_keys: ClassVar = frozenset({"source_product_id"})
+    source_product_id: UUID
+
+    @property
+    def metadata(self) -> Mapping[str, object]:
+        """Expose only the source identifier as metadata."""
+        return {"source_product_id": str(self.source_product_id)}
