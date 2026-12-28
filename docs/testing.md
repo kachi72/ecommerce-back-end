@@ -51,3 +51,24 @@ Cloud-provider compatibility remains unclaimed until a provider adapter passes a
 - Tests that verify real Redis scripts, PostgreSQL locks, provider sandboxes, or full customer journeys must use explicit markers and dedicated infrastructure.
 - Dependency overrides must be scoped and restored after each test.
 - Test source files are excluded from application coverage calculations.
+
+## Non-media catalogue gate
+
+Run the focused tests from the repository root:
+
+```shell
+uv run pytest src/ekumidayomi/tests/unit/catalogue src/ekumidayomi/tests/unit/api/test_catalogue.py src/ekumidayomi/tests/unit/api/test_admin_catalogue.py src/ekumidayomi/tests/unit/db/test_migrations.py
+uv run pytest -m integration src/ekumidayomi/tests/integration/catalogue
+```
+
+The integration fixtures allocate disposable PostgreSQL schemas. Writer races need independent connections in the same schema. HTTP scenarios share that schema with the writer and use a fresh unit of work for each request. Fake Redis makes cold, warm and outage behavior repeatable. The migration round trip starts with an empty schema and runs real revision operations.
+
+| Behavior | Coverage to retain |
+| --- | --- |
+| Category placement, canonical and alias reservations, collection slots, normalized SKU and combination conflicts | Integration suites for categories, products, collections and variants |
+| Duplication, private preview, version conflicts and rejected writes | Admin catalogue integration and API tests |
+| Windows, descendant filters, stable pagination, visibility after edits | Public catalogue journeys and visibility cases |
+| Redis outage, fills, generation rollback and cleanup failure | Unit and integration cache tests |
+| Revision ancestry, model registration and live DDL | Unit migration chain, catalogue migration round trip and Alembic metadata check |
+
+For the full gate, run `just qa`, `just coverage`, `just docs-check` and the migration integrity recipe against a disposable database. The migration integrity recipe upgrades its configured database. CI thresholds and warnings-as-errors apply. A passing non-media gate permits downstream work using durable IDs. Visual release readiness still depends on S3-005.

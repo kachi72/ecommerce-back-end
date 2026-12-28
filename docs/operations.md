@@ -62,3 +62,18 @@ recovery, security, privacy, and ownership gates are approved.
 Azure Cache for Redis must not be selected for a new deployment because it is on a published
 retirement path. The proposal uses Azure Managed Redis and requires its region, SKU, private
 networking, clustering, and application-client compatibility to be verified before acceptance.
+
+## Catalogue operations
+
+For a publication failure, inspect the authenticated product editor and the stable error code. Check required copy, the primary category and its ancestors, active variant selections, and UTC schedule bounds. For a stale version or failed move, reload the affected editor and both sibling sets. Submit the user's reconciled order with current versions. For SKU conflicts, use the restricted admin lookup. Use resource IDs and correlation IDs when investigating audit records.
+
+Inspect committed generations on the database serving the request:
+
+```sql
+SELECT id, taxonomy_generation, collection_generation, product_generation
+FROM catalogue_cache_state WHERE id = 1;
+```
+
+A new request reads the counters and schedule boundaries in a repeatable-read snapshot. After an unpublish commits, new requests use a different generation. Old Redis entries expire. Browsers and intermediaries can still serve a response for its previously advertised lifetime. If Redis is unavailable the application loads from PostgreSQL. Monitor database load during recovery. Warm the current keys with ordinary anonymous GETs for navigation, featured collections and popular products.
+
+During rollback, drain writers before switching to a version that uses different generation semantics. Verify the schema and application versions together. If an admin write times out, read the current resource version and audit correlation before deciding whether to resubmit. Blind replay can duplicate a create or overwrite a later edit.

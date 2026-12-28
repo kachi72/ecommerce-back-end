@@ -69,3 +69,8 @@ SQLite is not an approved substitute for PostgreSQL behavior.
 Never paste complete connection URLs, secret keys, provider credentials, or environment dumps
 into issues, pull requests, screenshots, or logs.
 
+## Developing the catalogue
+
+Implement hierarchy, products, collections and variants in that order. Then build public discovery, admin operations and generation-based caching. The non-media verification gate follows caching. For local examples, use the services to create a category, draft product and active variant before publishing. Seed editorial membership separately. Disposable test schemas keep those records out of development data.
+
+The migration owner generates schema revisions with `just migration "describe the schema change"`, reviews both upgrade and downgrade, then verifies against a disposable database. The documentation and verification gate uses existing revision 015. Sprint plans, changes and PR drafts stay local.
