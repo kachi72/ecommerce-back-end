@@ -7,6 +7,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ekumidayomi.auth.settings import AuthSettings
+from ekumidayomi.catalogue.settings import CatalogueSettings
 from ekumidayomi.email.settings import ResendSettings
 from ekumidayomi.outbox.settings import OutboxWorkerSettings
 from ekumidayomi.users.settings import ProfileRateLimitSettings
@@ -77,6 +78,7 @@ class Settings(BaseSettings):
     secure_cookies: bool = False
     secret_key: SecretStr = SecretStr("development-only-change-me")
     check_dependencies_on_startup: bool = True
+    catalogue: CatalogueSettings = Field(default_factory=CatalogueSettings)
     auth: AuthSettings = Field(default_factory=AuthSettings)
     resend: ResendSettings | None = None
     outbox_worker: OutboxWorkerSettings = Field(default_factory=OutboxWorkerSettings)

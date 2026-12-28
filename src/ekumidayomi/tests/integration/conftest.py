@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, create_async_e
 from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from ekumidayomi.catalogue.model import CatalogueCacheState
 from ekumidayomi.core.application import create_app
 from ekumidayomi.core.settings import Settings
 from ekumidayomi.db.base import Base
@@ -56,6 +57,9 @@ async def database_connection(test_settings: Settings) -> AsyncIterator[AsyncCon
             )
             await set_search_path(connection, f'"{schema}", public')
             await connection.run_sync(Base.metadata.create_all)
+            await connection.execute(
+                Base.metadata.tables[CatalogueCacheState.__tablename__].insert().values(id=1)
+            )
             await connection.commit()
 
             yield connection

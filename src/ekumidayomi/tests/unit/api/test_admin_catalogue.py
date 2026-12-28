@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from redis.asyncio import Redis
 
 from ekumidayomi.api.v1.admin_catalogue import get_admin_context
 from ekumidayomi.auth.dependencies import current_actor
@@ -15,10 +16,11 @@ from ekumidayomi.users.errors import AuthenticationRequiredError, PermissionDeni
 
 
 async def test_admin_preview_and_write_contract(
-    test_settings: Settings, monkeypatch: pytest.MonkeyPatch
+    test_settings: Settings, monkeypatch: pytest.MonkeyPatch, fake_redis: Redis
 ) -> None:
     """Verify private headers, creation, version conflicts and safe error envelopes."""
     app = create_app(test_settings)
+    app.state.redis = fake_redis
     app.dependency_overrides[get_unit_of_work] = lambda: AsyncMock()
     app.dependency_overrides[current_actor] = lambda: object()
     key = uuid4()

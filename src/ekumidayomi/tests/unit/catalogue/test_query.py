@@ -15,7 +15,7 @@ def test_equivalent_queries_share_only_their_versioned_key() -> None:
     assert key == catalogue_key("test", "product-list", left.model_dump(mode="json"), "1")
     assert key != catalogue_key("test", "product-list", payload, "2")
     assert key != catalogue_key("test", "product-detail", payload, "1")
-    assert "linen" not in key.render() and key.version == 1
+    assert "linen" not in key.render() and key.version == 2
 
 
 @pytest.mark.parametrize(
